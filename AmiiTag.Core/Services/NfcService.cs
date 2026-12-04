@@ -127,6 +127,7 @@ public sealed class NfcService
     private CancellationTokenSource? _monitorCts;
     private Task? _monitorTask;
     private int _busy;
+    private int _running;
 
     /// <summary>
     /// The last tag seen on the reader (shown by the monitor, used by a scan/write, or placed while away from the main
@@ -390,6 +391,14 @@ public sealed class NfcService
     /// </summary>
     public async Task<T?> RunAsync<T>(string prompt, Func<INfcTagConnection, IProgress<double>, CancellationToken, Task<T>> operation, string? successMessage = null)
     {
+        // One operation at a time: a second one (a double tap on Write) would start a second session while the first
+        // still holds the tag, and on iOS that one never sees it.
+        if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
+        {
+            System.Diagnostics.Debug.WriteLine($"NFC: ignored \"{prompt}\": another NFC operation is still running.");
+            return default;
+        }
+
         // The background monitor shares the reader, so it pauses for the duration.
         _busy++;
         await CancelMonitorAsync();
@@ -400,6 +409,7 @@ public sealed class NfcService
         finally
         {
             _busy--;
+            Volatile.Write(ref _running, 0);
             ResumeMonitor();
         }
     }
@@ -429,6 +439,14 @@ public sealed class NfcService
             }
 
             dialog?.Update("Hold still...");
+            if (provider.ShowsSystemPrompt)
+            {
+                // The system's sheet (iOS) doesn't change when a tag is found: say so, so a stalled operation can't be
+                // mistaken for a tag that was never detected.
+                connection.SetStatus("Tag found. Hold still...");
+            }
+
+            System.Diagnostics.Debug.WriteLine($"NFC ({provider.DisplayName}): tag {Convert.ToHexString(connection.Uid)} connected ({prompt})");
             var progress = new Progress<double>(fraction => dialog?.Update("Hold still...", fraction));
             var result = await operation(connection, progress, cts.Token);
             if (successMessage != null)

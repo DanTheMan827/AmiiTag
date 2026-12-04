@@ -13,6 +13,8 @@ namespace AmiiTag.Maui.Diagnostics;
 /// <item>iOS: the app's Documents folder, visible in the Files app.</item>
 /// <item>Android: the app's external files folder (Android/data/&lt;package&gt;/files), reachable over USB or adb.</item>
 /// </list>
+/// On iOS every line is also written to standard output, which is what the debugger shows there (Debug.WriteLine
+/// output doesn't reach it by itself).
 /// </summary>
 internal static class DebugFileLog
 {
@@ -20,6 +22,9 @@ internal static class DebugFileLog
 
     private static readonly object Gate = new();
     private static StreamWriter? _writer;
+
+    // iOS (not Mac Catalyst, where the debugger already shows Debug output).
+    private static readonly bool EchoToConsole = OperatingSystem.IsIOS() && !OperatingSystem.IsMacCatalyst();
 
     public static string? LogPath { get; private set; }
 
@@ -39,7 +44,7 @@ internal static class DebugFileLog
             }
         }
 
-        if (LogPath == null)
+        if (LogPath == null && !EchoToConsole)
         {
             return;
         }
@@ -74,9 +79,14 @@ internal static class DebugFileLog
 
     public static void WriteLine(string level, string? message)
     {
+        var line = $"{DateTime.Now:HH:mm:ss.fff} [{level}] {message}";
         lock (Gate)
         {
-            _writer?.WriteLine($"{DateTime.Now:HH:mm:ss.fff} [{level}] {message}");
+            _writer?.WriteLine(line);
+            if (EchoToConsole)
+            {
+                Console.Out.WriteLine(line);
+            }
         }
     }
 
@@ -85,6 +95,10 @@ internal static class DebugFileLog
         lock (Gate)
         {
             _writer?.Write(text);
+            if (EchoToConsole)
+            {
+                Console.Out.Write(text);
+            }
         }
     }
 

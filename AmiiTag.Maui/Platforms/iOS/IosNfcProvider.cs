@@ -27,9 +27,18 @@ public sealed class IosNfcProvider : INfcProvider
     public Task<IReadOnlyList<NfcReaderInfo>> GetReadersAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<NfcReaderInfo>>([new NfcReaderInfo(Id, DisplayName)]);
 
+    // A session holds its delegate weakly, so nothing else would keep the managed delegate alive once ConnectAsync has
+    // returned: .NET could collect it, and the session's callbacks (above all DidInvalidate, which fails a command still
+    // waiting for an answer) would be lost, leaving that command waiting forever. Each is kept here until its session ends.
+    private static readonly HashSet<SessionDelegate> ActiveSessions = [];
+
     public async Task<INfcTagConnection> ConnectAsync(NfcConnectOptions options, CancellationToken cancellationToken = default)
     {
         var sessionDelegate = new SessionDelegate();
+        lock (ActiveSessions)
+        {
+            ActiveSessions.Add(sessionDelegate);
+        }
 
         await MainThread.InvokeOnMainThreadAsync(() =>
         {
@@ -72,8 +81,21 @@ public sealed class IosNfcProvider : INfcProvider
             Log($"session invalidated: {error.Domain} {error.Code} {error.LocalizedDescription}" +
                 (Connection == null ? " (before a tag was connected)" : string.Empty));
             Connection?.MarkInvalidated(error);
+            lock (ActiveSessions)
+            {
+                ActiveSessions.Remove(this);
+            }
 
-            if (error.Code == UserCanceled || error.Code == SessionTimeout)
+            if (error.Code == UserCanceled)
+            {
+                Connected.TrySetCanceled();
+            }
+            else if (error.Code == SessionTimeout && Connection == null)
+            {
+                // Said rather than ending silently, so "no tag was found" can't look like something still running.
+                Connected.TrySetException(new NfcException("No tag was detected before the NFC session timed out."));
+            }
+            else if (error.Code == SessionTimeout)
             {
                 Connected.TrySetCanceled();
             }
@@ -172,12 +194,14 @@ internal sealed class IosTagConnection : INfcTagConnection, INfcReselectable
             var completion = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pending = completion;
             ThrowIfClosed();
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var label = Convert.ToHexString(command.AsSpan(0, Math.Min(command.Length, 3)));
+            System.Diagnostics.Debug.WriteLine($"iOS NFC: TX {label}{(command.Length > 3 ? "..." : string.Empty)} ({command.Length} bytes)");
             _tag.SendMiFareCommand(NSData.FromArray(command), (data, error) =>
             {
-                if (error != null)
-                {
-                    System.Diagnostics.Debug.WriteLine($"iOS NFC: command {Convert.ToHexString(command.AsSpan(0, Math.Min(command.Length, 3)))}... failed: {error.Domain} {error.Code} {error.LocalizedDescription}");
-                }
+                System.Diagnostics.Debug.WriteLine(error == null
+                    ? $"iOS NFC: RX {data?.Length ?? 0} bytes for {label} after {started.ElapsedMilliseconds} ms"
+                    : $"iOS NFC: no answer to {label} after {started.ElapsedMilliseconds} ms: {error.Domain} {error.Code} {error.LocalizedDescription}");
 
                 if (error == null)
                 {

@@ -95,6 +95,7 @@ public static class AmiiboNfcOperations
         EnsureDirectCommandMode(connection);
         var client = new Ntag215Client(connection);
 
+        connection.SetStatus("Checking the tag...");
         if (await IsPuckAsync(connection, cancellationToken))
         {
             connection.SetStatus("Writing to puck...");
