@@ -25,6 +25,7 @@ AmiiTag is a cross-platform app for reading, writing, organizing, and managing a
   - Pixl.js
   - Puck.js
   - Slide by [bluuplabs](https://bluuplabs.com/)
+- Update the firmware of a Flashiibo Pro, Flashiibo Fob or Pixl.js over Bluetooth (Nordic DFU).
 - Connect to and manage N2 Elite banks.
 - Use compatible USB NFC readers on supported desktop platforms.
 
@@ -59,6 +60,10 @@ You are responsible for providing:
 AmiiTag does not download, bundle, distribute, or provide amiibo data or encryption keys. The maintainers cannot provide keys, point users to key downloads, or assist with obtaining copyrighted data.
 
 Only use AmiiTag with data and hardware you are legally authorized to use. Keep backups of any important tag or device data before writing, replacing, or erasing it.
+
+## License
+
+AmiiTag is licensed under the GNU General Public License, version 3, with an additional permission to link Google Play services and ML Kit (used for QR scanning on Android). Each project has its license in `LICENSE.txt`. The licenses of the third-party software AmiiTag ships are in [AmiiTag.Licenses/licenses](AmiiTag.Licenses/licenses) and on the app's open source licenses page.
 
 ## Disclaimer
 
