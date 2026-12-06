@@ -1,3 +1,4 @@
+@using System.IO.Compression
 @using System.Text
 @inject TagActions Actions
 @inject AmiiboLookup Lookup
@@ -46,11 +47,12 @@ else
             }
         </nav>
 
-        @* The folder takes dropped files (uploads); a folder row takes them into that folder. *@
-        <DropZone Class="pixl-folder" OnFiles="files => UploadAsync(_path, files)" Label="@($"Drop files to upload to {_path}")">
+        @* The folder takes dropped files and folders (uploads, folders with everything in them); a folder row takes them into that folder. *@
+        <DropZone Class="pixl-folder" AcceptsFolders="true" OnFiles="files => UploadAsync(_path, files)" Label="@($"Drop files or folders to upload to {_path}")">
         <div class="pixl-toolbar">
             <button type="button" class="pill-button" disabled="@(PixlPath.Parent(_path) == null)" @onclick="Up">Up</button>
             <button type="button" class="pill-button" @onclick="UploadFiles">Upload Files</button>
+            <button type="button" class="pill-button" @onclick="() => DownloadFolder(_path)">Download Folder</button>
             <button type="button" class="pill-button" @onclick="() => _pickerOpen = true">Add Character</button>
             <button type="button" class="pill-button" @onclick="NewFolder">New Folder</button>
             <button type="button" class="pill-button" @onclick="Reload">Refresh</button>
@@ -71,7 +73,7 @@ else
                 {
                     var figure = FigureFor(entry);
                     var items = EntryItems(entry);
-                    <DropZone Element="li" Enabled="entry.IsFolder" OnFiles="files => UploadAsync(entry.Path, files)" Label="@($"Drop files to upload to {entry.Name}")">
+                    <DropZone Element="li" Enabled="entry.IsFolder" AcceptsFolders="true" OnFiles="files => UploadAsync(entry.Path, files)" Label="@($"Drop files or folders to upload to {entry.Name}")">
                         <button type="button" class="list-row with-image @(entry.Meta.Hidden ? "dimmed" : "")"
                                 @onpointerdown="Menus.TrackPointer"
                                 @onclick="e => Menus.ClickAsync(e, entry.Name, items)"
@@ -316,6 +318,7 @@ else
             return
             [
                 new("Open", () => OpenFolder(entry.Path), IsDefault: true),
+                new("Download", () => DownloadFolder(entry.Path)),
                 new("Rename", () => Rename(entry)),
                 new("Delete", () => Delete(entry), IsDestructive: true),
             ];
@@ -362,6 +365,98 @@ else
         }
     }
 
+    /// <summary>
+    /// Downloads a folder with everything in it (subfolders too) as a zip named after it, keeping the folder structure.
+    /// One progress dialog covers listing the folders and reading every file.
+    /// </summary>
+    private async Task DownloadFolder(string? folder)
+    {
+        if (folder == null)
+        {
+            return;
+        }
+
+        var zip = await Actions.WithProgressAsync($"Downloading {FolderName(folder)}", async (progress, ct) =>
+        {
+            // Everything under the folder first: files with their path inside it, and the empty folders (kept in the zip).
+            var files = new List<(string Path, string Entry, long Size)>();
+            var emptyFolders = new List<string>();
+            var pending = new Queue<(string Path, string Entry)>();
+            pending.Enqueue((folder, string.Empty));
+            while (pending.Count > 0)
+            {
+                var (path, prefix) = pending.Dequeue();
+                progress.Report(new TransferProgress(0, 1, $"Listing {path}"));
+                var entries = await Device.ReadFolderAsync(path, ct);
+                if (entries.Count == 0 && prefix.Length > 0)
+                {
+                    emptyFolders.Add(prefix);
+                }
+
+                foreach (var entry in entries)
+                {
+                    var name = prefix + entry.Name;
+                    if (entry.IsFolder)
+                    {
+                        pending.Enqueue((entry.Path, name + "/"));
+                    }
+                    else
+                    {
+                        files.Add((entry.Path, name, entry.Size));
+                    }
+                }
+            }
+
+            using var buffer = new MemoryStream();
+            using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (var empty in emptyFolders)
+                {
+                    archive.CreateEntry(empty);
+                }
+
+                for (var i = 0; i < files.Count; i++)
+                {
+                    var (path, entryName, size) = files[i];
+                    progress.Report(new TransferProgress(i, files.Count, path));
+                    var data = await Device.ReadFileAsync(path, size, null, ct);
+                    var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
+                    await using var stream = entry.Open();
+                    await stream.WriteAsync(data, ct);
+                }
+            }
+
+            progress.Report(new TransferProgress(files.Count, files.Count));
+            return (Files: files.Count, Data: buffer.ToArray());
+        });
+
+        if (zip.Data == null)
+        {
+            // Failed or cancelled (already reported).
+            return;
+        }
+
+        if (zip.Files == 0 && zip.Data.Length <= 22)
+        {
+            await Dialogs.AlertAsync("Nothing to download", $"{folder} is empty.");
+            return;
+        }
+
+        await Files.SaveFileAsync($"{FolderName(folder)}.zip", zip.Data, "application/zip");
+    }
+
+    // A folder's name for its zip: the folder's own name, or the device and drive at a drive's root ("Pixl.js E").
+    private string FolderName(string folder)
+    {
+        var name = PixlPath.GetName(folder).TrimEnd(':');
+        if (PixlPath.IsRoot(folder) || string.IsNullOrWhiteSpace(name))
+        {
+            name = $"{Device.Name} {folder.TrimEnd('/', ':')}".Trim();
+        }
+
+        return string.Join("_", name.Split(Path.GetInvalidFileNameChars())).Trim();
+    }
+
     private async Task UploadFiles()
     {
         if (_path == null)
@@ -384,6 +479,13 @@ else
     {
         if (folder == null)
         {
+            return;
+        }
+
+        // A dropped folder: its whole tree, recreated under this folder.
+        if (files.Any(file => file.RelativePath?.Contains('/') == true))
+        {
+            await UploadTreeAsync(folder, files);
             return;
         }
 
@@ -420,6 +522,91 @@ else
         }
 
         // Dropping onto a folder row stays in the folder being shown.
+        await OpenFolder(_path ?? folder);
+    }
+
+    /// <summary>
+    /// Uploads dropped folders with everything in them: each file goes to its path under <paramref name="folder"/>, and
+    /// the folders on the way are created where they don't exist yet. One progress dialog covers the lot; names the
+    /// Pixl.js can't take are left out and listed at the end (rather than asked about one by one).
+    /// </summary>
+    private async Task UploadTreeAsync(string folder, IReadOnlyList<PickedFile> files)
+    {
+        var skipped = new List<string>();
+        var plan = new List<(string Folder, string Name, PickedFile File)>();
+        foreach (var file in files)
+        {
+            var parts = (file.RelativePath ?? file.Name).Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var target = folder;
+            string? problem = null;
+            for (var i = 0; i < parts.Length && problem == null; i++)
+            {
+                problem = PixlPath.ValidateName(parts[i], target);
+                if (problem == null && i < parts.Length - 1)
+                {
+                    target = PixlPath.Combine(target, parts[i]);
+                }
+            }
+
+            if (parts.Length == 0 || problem != null)
+            {
+                skipped.Add($"{file.RelativePath ?? file.Name} ({problem ?? "no name"})");
+                continue;
+            }
+
+            plan.Add((target, parts[^1], file));
+        }
+
+        if (plan.Count > 0)
+        {
+            await Actions.WithProgressAsync($"Uploading {plan.Count} file{(plan.Count == 1 ? "" : "s")}", async (progress, ct) =>
+            {
+                // The subfolders known in each folder: read once, then kept up to date as folders are created.
+                var subfolders = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+                async Task EnsureFolderAsync(string path)
+                {
+                    if (string.Equals(path, folder, StringComparison.OrdinalIgnoreCase) || PixlPath.Parent(path) is not { } parent)
+                    {
+                        return;
+                    }
+
+                    await EnsureFolderAsync(parent);
+                    if (!subfolders.TryGetValue(parent, out var known))
+                    {
+                        known = (await Device.ReadFolderAsync(parent, ct)).Where(entry => entry.IsFolder)
+                            .Select(entry => entry.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        subfolders[parent] = known;
+                    }
+
+                    if (known.Add(PixlPath.GetName(path)))
+                    {
+                        await Device.CreateFolderAsync(path, ct);
+                        subfolders[path] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    }
+                }
+
+                for (var i = 0; i < plan.Count; i++)
+                {
+                    var (target, name, file) = plan[i];
+                    var path = PixlPath.Combine(target, name);
+                    progress.Report(new TransferProgress(i, plan.Count, path));
+                    await EnsureFolderAsync(target);
+                    await Device.WriteFileAsync(path, file.Data, null, ct);
+                    await TagMetaAsync(path, file.Data, ct);
+                }
+
+                progress.Report(new TransferProgress(plan.Count, plan.Count));
+                return true;
+            });
+        }
+
+        if (skipped.Count > 0)
+        {
+            await Dialogs.AlertAsync("Some files weren't uploaded",
+                $"The Pixl.js can't take these names: {string.Join(", ", skipped.Take(20))}{(skipped.Count > 20 ? $" and {skipped.Count - 20} more" : string.Empty)}.");
+        }
+
         await OpenFolder(_path ?? folder);
     }
 

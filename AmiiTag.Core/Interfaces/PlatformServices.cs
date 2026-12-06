@@ -2,7 +2,9 @@ using AmiiTag.AmiiboData;
 
 namespace AmiiTag.Core.Interfaces;
 
-public sealed record PickedFile(string Name, byte[] Data);
+/// <param name="RelativePath">For a file from a dropped folder, its path from that folder ("Folder/Sub/file.bin");
+/// otherwise null.</param>
+public sealed record PickedFile(string Name, byte[] Data, string? RelativePath = null);
 
 public interface IFileService
 {

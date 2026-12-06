@@ -4,6 +4,10 @@
 // apps to the page (Android, iOS), the app catches them natively and forwards them through window.amiitagNativeDrop.
 
 const MaxBytes = 32 * 1024 * 1024;
+
+// Zones that take folders: at most this many files from one drop, and never the system's own clutter.
+const MaxFolderFiles = 2000;
+const IgnoredNames = /^(\..*|Thumbs\.db|desktop\.ini)$/i;
 let guarded = false;
 
 const hasFiles = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
@@ -111,10 +115,11 @@ export function installGuard() {
     });
 }
 
-function readFile(file) {
+// path: where the file was inside a dropped folder ("Folder/Sub/file.bin"), for zones that take folders.
+function readFile(file, path = null) {
     return new Promise((resolve) => {
         if (file.size > MaxBytes) {
-            resolve({ name: file.name, base64: null, problem: "too large" });
+            resolve({ name: file.name, base64: null, problem: "too large", path });
             return;
         }
 
@@ -122,16 +127,86 @@ function readFile(file) {
         reader.onload = () => {
             const url = String(reader.result || "");
             const comma = url.indexOf(",");
-            resolve({ name: file.name, base64: comma >= 0 ? url.substring(comma + 1) : "", problem: null });
+            resolve({ name: file.name, base64: comma >= 0 ? url.substring(comma + 1) : "", problem: null, path });
         };
 
         // Folders (and anything else that can't be read) arrive like this.
-        reader.onerror = () => resolve({ name: file.name, base64: null, problem: "not a file" });
+        reader.onerror = () => resolve({ name: file.name, base64: null, problem: "not a file", path });
         reader.readAsDataURL(file);
     });
 }
 
-export function register(element, dotnet) {
+const entryFile = (entry) => new Promise((resolve, reject) => entry.file(resolve, reject));
+
+// Every entry in a folder (readEntries hands them over in batches until it returns none).
+function folderEntries(folder) {
+    const reader = folder.createReader();
+    const all = [];
+    return new Promise((resolve, reject) => {
+        const next = () => reader.readEntries((batch) => {
+            if (batch.length === 0) {
+                resolve(all);
+            } else {
+                all.push(...batch);
+                next();
+            }
+        }, reject);
+        next();
+    });
+}
+
+// The files under a dropped entry, each with its path from the dropped item ("Folder/Sub/file.bin").
+async function collect(entry, prefix, out) {
+    if (out.length > MaxFolderFiles || IgnoredNames.test(entry.name)) {
+        return;
+    }
+
+    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isFile) {
+        try {
+            out.push({ file: await entryFile(entry), name: entry.name, path });
+        } catch {
+            out.push({ file: null, name: entry.name, path });
+        }
+    } else if (entry.isDirectory) {
+        let children = [];
+        try {
+            children = await folderEntries(entry);
+        } catch {
+            out.push({ file: null, name: entry.name, path });
+            return;
+        }
+
+        for (const child of children) {
+            await collect(child, path, out);
+        }
+    }
+}
+
+// A drop that includes folders: every file in them, read with its path.
+async function readDropped(entries, files) {
+    const found = [];
+    for (let i = 0; i < entries.length; i++) {
+        if (entries[i]) {
+            await collect(entries[i], "", found);
+        } else if (files[i]) {
+            found.push({ file: files[i], name: files[i].name, path: files[i].name });
+        }
+    }
+
+    const results = await Promise.all(found.slice(0, MaxFolderFiles).map((item) => item.file
+        ? readFile(item.file, item.path)
+        : Promise.resolve({ name: item.name, base64: null, problem: "not a file", path: item.path })));
+    if (found.length > MaxFolderFiles) {
+        results.push({ name: `more than ${MaxFolderFiles} files`, base64: null, problem: "too many", path: null });
+    }
+
+    return results;
+}
+
+// acceptsFolders: dropped folders are walked and every file in them is delivered with its path inside the folder;
+// otherwise a folder arrives as an unreadable item.
+export function register(element, dotnet, acceptsFolders = false) {
     installGuard();
     element.classList.add("drop-zone");
 
@@ -177,13 +252,21 @@ export function register(element, dotnet) {
         e.stopPropagation();
         clear();
 
-        // The list is only valid during the event.
+        // The lists are only valid during the event, so the files (and folder entries) are taken first.
         const files = Array.from(e.dataTransfer.files || []);
+        const entries = acceptsFolders
+            ? Array.from(e.dataTransfer.items || []).filter((item) => item.kind === "file").map((item) => item.webkitGetAsEntry?.() ?? null)
+            : [];
+        if (entries.some((entry) => entry?.isDirectory)) {
+            await deliver(await readDropped(entries, files));
+            return;
+        }
+
         if (files.length === 0) {
             return;
         }
 
-        await deliver(await Promise.all(files.map(readFile)));
+        await deliver(await Promise.all(files.map((file) => readFile(file))));
     };
 
     // A drop elsewhere, or a drag leaving the window, ends the highlight too.

@@ -44,6 +44,12 @@ public sealed class DropZone : ComponentBase, IAsyncDisposable
 
     [Parameter] public EventCallback<IReadOnlyList<PickedFile>> OnFiles { get; set; }
 
+    /// <summary>
+    /// Dropped folders are walked: every file in them (and their subfolders) is delivered, each with its
+    /// <see cref="PickedFile.RelativePath"/>. Off: only files can be dropped.
+    /// </summary>
+    [Parameter] public bool AcceptsFolders { get; set; }
+
     [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? Attributes { get; set; }
 
     private bool Active => Enabled && OnFiles.HasDelegate;
@@ -84,7 +90,7 @@ public sealed class DropZone : ComponentBase, IAsyncDisposable
             if (Active && _registration == null)
             {
                 _self ??= DotNetObjectReference.Create(this);
-                _registration = await _module.InvokeAsync<IJSObjectReference>("register", _element, _self);
+                _registration = await _module.InvokeAsync<IJSObjectReference>("register", _element, _self, AcceptsFolders);
             }
             else if (!Active && _registration != null)
             {
@@ -114,19 +120,25 @@ public sealed class DropZone : ComponentBase, IAsyncDisposable
         var skipped = new List<string>();
         foreach (var file in files)
         {
+            var shown = file.Path ?? file.Name;
             if (file.Base64 == null)
             {
-                skipped.Add(file.Problem == "too large" ? $"{file.Name} (too large)" : file.Name);
+                skipped.Add(file.Problem switch
+                {
+                    "too large" => $"{shown} (too large)",
+                    "too many" => $"{file.Name} (the rest weren't read)",
+                    _ => shown,
+                });
                 continue;
             }
 
             try
             {
-                picked.Add(new PickedFile(file.Name, Convert.FromBase64String(file.Base64)));
+                picked.Add(new PickedFile(file.Name, Convert.FromBase64String(file.Base64), file.Path));
             }
             catch (FormatException)
             {
-                skipped.Add(file.Name);
+                skipped.Add(shown);
             }
         }
 
@@ -134,7 +146,9 @@ public sealed class DropZone : ComponentBase, IAsyncDisposable
         {
             if (skipped.Count > 0)
             {
-                await Dialogs.AlertAsync("Some items couldn't be read", $"Only files can be dropped here: {string.Join(", ", skipped)}.");
+                await Dialogs.AlertAsync("Some items couldn't be read", AcceptsFolders
+                    ? $"These were left out: {string.Join(", ", skipped.Take(20))}{(skipped.Count > 20 ? $" and {skipped.Count - 20} more" : string.Empty)}."
+                    : $"Only files can be dropped here: {string.Join(", ", skipped)}.");
             }
 
             if (picked.Count == 0)
@@ -191,5 +205,5 @@ public sealed class DropZone : ComponentBase, IAsyncDisposable
         _self?.Dispose();
     }
 
-    public sealed record DroppedFile(string Name, string? Base64, string? Problem);
+    public sealed record DroppedFile(string Name, string? Base64, string? Problem, string? Path = null);
 }
