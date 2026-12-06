@@ -1,4 +1,5 @@
 @inherits DeviceControlsBase<FlashiiboFobDevice>
+@inject FirmwareUpdateService Firmware
 
 <DeviceManagementLayout Device="Device" OnSettings="ShowSettings" DropEnabled="true" OnFilesDropped="DropFiles">
     <SingleTagDeviceControls @ref="_writer" Device="Device" OnOpeningChild="OnOpeningChild" />
@@ -8,5 +9,5 @@
 @code {
     private SingleTagDeviceControls? _writer;
     private Task DropFiles(IReadOnlyList<PickedFile> files) => _writer!.DropFiles(files);
-    private Task ShowSettings() => ChooseSettings([]);
+    private Task ShowSettings() => ChooseSettings([("Update Firmware", () => Firmware.UpdateFobAsync(Device))]);
 }

@@ -107,7 +107,8 @@
         if (disconnected && !_leaving)
         {
             _leaving = true;
-            await Navigator.PopToAsync(Actions.UsesBrowserDevicePicker ? AppRoutes.Home() : AppRoutes.Devices());
+            // The Bluetooth screen, on the web too (opened if the device was reached another way, such as writing a tag).
+            await Navigator.PopToAsync(AppRoutes.Devices());
         }
     });
 

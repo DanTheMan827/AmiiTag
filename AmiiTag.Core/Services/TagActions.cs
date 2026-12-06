@@ -457,7 +457,7 @@ public sealed class TagActions
     /// </summary>
     public IReadOnlyList<BleDeviceInfo> NearbyTagDevices() =>
         _ble.Discovered
-            .Where(d => _ble.GetConnected(d.Id) == null &&
+            .Where(d => _ble.GetConnected(d.Id) == null && !AmiiTag.Dfu.SecureDfu.IsBootloader(d) &&
                         (TagDeviceDetector.GuessKind(d) != TagDeviceKind.Unknown || _ble.Filter.Matches(d)))
             .ToList();
 

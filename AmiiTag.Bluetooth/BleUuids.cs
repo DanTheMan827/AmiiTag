@@ -28,6 +28,11 @@ public static class BleUuids
     public static readonly Guid LegacyPuckName = Guid.Parse("78290004-d52e-473f-a9f4-f03da7c67dd1");
 
     /// <summary>
+    /// Nordic Secure DFU (16 bit UUID FE59), served by an nRF52 bootloader waiting for a firmware update (AmiiTag.Dfu).
+    /// </summary>
+    public static readonly Guid SecureDfuService = Guid.Parse("0000fe59-0000-1000-8000-00805f9b34fb");
+
+    /// <summary>
     /// What to look for when scanning or showing the browser's device picker.
     /// </summary>
     public static BleScanFilter TagDeviceFilter { get; } = new()
@@ -36,7 +41,8 @@ public static class BleUuids
         Names = ["amiibolink", "AmiLoop", "Pixl.js"],
         NamePrefixes = ["Puck.js", "Pixl", "Flask", "Slide", "Flashiibo", "Flashbo"],
         NameContains = ["Flashiibo", "Flashbo"],
-        OptionalServices = [NordicUartService, LegacyPuckService],
+        // The DFU service too, so a Pixl.js or Flashiibo chosen while in its bootloader ("pixl dfu", "Flashiibo DFU") can be updated.
+        OptionalServices = [NordicUartService, LegacyPuckService, SecureDfuService],
     };
 
     /// <summary>

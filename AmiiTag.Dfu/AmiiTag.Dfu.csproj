@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Nordic Secure DFU over Bluetooth LE (a C# port of thegecko/web-bluetooth-dfu), on top of AmiiTag.Bluetooth's
+       IBleConnection so it runs wherever the tag devices do, and the firmware catalogs for the devices it updates. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>AmiiTag.Dfu</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AmiiTag.Bluetooth\AmiiTag.Bluetooth.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -6,11 +6,12 @@
 @inject TagActions Actions
 @inject ContextMenus Menus
 @inject DeviceCapabilities Capabilities
+@inject FirmwareUpdateService Firmware
 
-@* The apps' Bluetooth device list. Browsers have their own device picker, which Manage Puck opens directly, so the
-   web only lands here from a bookmark. *@
+@* The Bluetooth screen: the devices (scanned for in the apps; chosen with the browser's picker on the web) and firmware
+   updates. *@
 
-<AppPage Title="Devices">
+<AppPage Title="Bluetooth">
     @if (!Manager.Adapter.IsAvailable)
     {
         <p class="empty-state">@Capabilities.Messages.NoBluetooth</p>
@@ -70,7 +71,7 @@
         @if (nearby.Count == 0)
         {
             <p class="empty-state small">
-                @(Manager.Adapter.CanScan ? "Looking for Puck.js, Pixl.js, AmiiboLinks, and AmiLoops..." : "Use \"Pair a Device\" to choose a Puck.js, Pixl.js, AmiiboLink, or AmiLoop.")
+                @(Manager.Adapter.CanScan ? "Looking for supported devices..." : "Use \"Pair a Device\" to choose a supported device.")
             </p>
         }
         else
@@ -79,7 +80,8 @@
                 @foreach (var device in nearby)
                 {
                     var guess = TagDeviceDetector.GuessKind(device);
-                    var items = NearbyItems(device);
+                    var bootloader = SecureDfu.IsBootloader(device);
+                    var items = bootloader ? BootloaderItems(device) : NearbyItems(device);
                     <li>
                         <button type="button" class="list-row"
                                 @onpointerdown="Menus.TrackPointer"
@@ -87,7 +89,7 @@
                                 @oncontextmenu="e => Menus.ShowAsync(e, device.DisplayName, items)" @oncontextmenu:preventDefault="true">
                             <span class="list-row-title">
                                 @device.DisplayName
-                                <span class="list-row-subtitle">@(guess == TagDeviceKind.Unknown ? "Will detect on connect" : TagDeviceDetector.Describe(guess))@(device.Rssi != 0 ? $" · {device.Rssi} dBm" : "")</span>
+                                <span class="list-row-subtitle">@(bootloader ? "Waiting for a firmware update" : guess == TagDeviceKind.Unknown ? "Will detect on connect" : TagDeviceDetector.Describe(guess))@(device.Rssi != 0 ? $" · {device.Rssi} dBm" : "")</span>
                             </span>
                         </button>
                     </li>
@@ -102,6 +104,12 @@
                 <span>Show all Bluetooth devices</span>
             </label>
         }
+
+        <h2 class="section-title">Firmware Update</h2>
+        <p class="empty-state small">Update a Flashiibo Pro, Flashiibo Fob or Pixl.js. One that's connected can also be updated from its screen.</p>
+        <div class="button-stack compact">
+            <BigButton OnClick="Firmware.UpdateAsync">Update Firmware</BigButton>
+        </div>
     }
 </AppPage>
 
@@ -139,12 +147,22 @@
         new("Connect", () => Connect(device), IsDefault: true),
     ];
 
+    // A Pixl.js or Flashiibo in its bootloader ("pixl dfu", "Flashiibo DFU") only takes a firmware update.
+    private IReadOnlyList<ContextMenuItem> BootloaderItems(BleDeviceInfo device) =>
+    [
+        new("Update Firmware", () => Firmware.UpdateBootloaderAsync(device), IsDefault: true),
+    ];
+
     private async Task RequestDevice()
     {
         try
         {
             var device = await Manager.RequestDeviceAsync();
-            if (device != null)
+            if (device != null && SecureDfu.IsBootloader(device))
+            {
+                await Firmware.UpdateBootloaderAsync(device);
+            }
+            else if (device != null)
             {
                 await Connect(device);
             }

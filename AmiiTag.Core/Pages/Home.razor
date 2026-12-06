@@ -41,7 +41,7 @@
         @* In Safari on iPhone/iPad without Web Bluetooth it's still shown: it explains how Beacio adds it. *@
         @if (Capabilities.HasBluetooth || Capabilities.Messages.SuggestsBeacio)
         {
-            <BigButton OnClick="OpenDevices">Connect Bluetooth Device</BigButton>
+            <BigButton OnClick="OpenBluetooth">Bluetooth</BigButton>
         }
         @if (Flipper.IsAvailable)
         {
@@ -117,8 +117,8 @@
 
     private Task OpenLockOns() => Navigator.NavigateAsync(AppRoutes.LockOns());
 
-    // In a browser this opens its device picker straight away (it needs this click as the user gesture).
-    private Task OpenDevices() => Actions.OpenBluetoothDevicesAsync();
+    // The Bluetooth screen: devices (the browser's picker opens from there) and firmware updates.
+    private Task OpenBluetooth() => Navigator.NavigateAsync(AppRoutes.Devices());
 
     // A full scan every time (unlocking the N2 if needed); the screen opens once an N2 has been read.
     private async Task OpenN2Elite()

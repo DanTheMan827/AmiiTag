@@ -1,4 +1,5 @@
 @inherits DeviceControlsBase<PixlDevice>
+@inject FirmwareUpdateService Firmware
 
 <DeviceManagementLayout Device="Device" OnSettings="ShowSettings" CanGoBack="_canGoBack" TryBack="TryBack">
     <SummaryDetail>
@@ -23,9 +24,10 @@
                     await _browser.FormatDrive(drive);
             }));
         }
+        options.Add(("Update Firmware", () => Firmware.UpdateDeviceAsync(Device)));
         options.Add(("Firmware update mode (DFU)", async () =>
         {
-            if (await Dialogs.ConfirmAsync("Enter DFU mode?", "The Pixl.js restarts into its bootloader and disconnects, ready for a firmware update with nRF Connect or the Pixl.js web app.", "Continue", "Cancel"))
+            if (await Dialogs.ConfirmAsync("Enter DFU mode?", $"{Device.Name} restarts into its bootloader and disconnects, ready for a firmware update from the Bluetooth screen or another DFU app.", "Continue", "Cancel"))
                 await Actions.WithProgressAsync("Entering DFU mode", async (_, ct) => { await Device.EnterDfuAsync(ct); return true; });
         }));
         return ChooseSettings(options);

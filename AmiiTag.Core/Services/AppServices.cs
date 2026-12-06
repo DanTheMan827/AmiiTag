@@ -291,6 +291,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<N2EliteService>();
         services.AddSingleton<FlipperEmulationService>();
         services.AddSingleton<TagActions>();
+        services.AddSingleton<FirmwareUpdateService>();
 
         // Per web view (each MAUI screen has its own), so the in-page menu shows on the screen that asked.
         services.AddScoped<ContextMenus>();

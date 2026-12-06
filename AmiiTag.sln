@@ -41,6 +41,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "AmiiTag.NfcRelay", "AmiiTag
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "AmiiTag.Licenses", "AmiiTag.Licenses\AmiiTag.Licenses.csproj", "{1D7FC34A-7EBD-4590-B23E-5A912A299E04}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "AmiiTag.Dfu", "AmiiTag.Dfu\AmiiTag.Dfu.csproj", "{6E2B8D4F-3A71-4C9E-B5D2-8F1A0C7E9B43}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AmiiTag.Core.Tests", "AmiiTag.Core.Tests\AmiiTag.Core.Tests.csproj", "{516B979F-2852-4784-9AB8-9C76094B6B4C}"
 EndProject
 Global
@@ -61,6 +63,10 @@ Global
 		{1D7FC34A-7EBD-4590-B23E-5A912A299E04}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{1D7FC34A-7EBD-4590-B23E-5A912A299E04}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{1D7FC34A-7EBD-4590-B23E-5A912A299E04}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6E2B8D4F-3A71-4C9E-B5D2-8F1A0C7E9B43}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6E2B8D4F-3A71-4C9E-B5D2-8F1A0C7E9B43}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6E2B8D4F-3A71-4C9E-B5D2-8F1A0C7E9B43}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6E2B8D4F-3A71-4C9E-B5D2-8F1A0C7E9B43}.Release|Any CPU.Build.0 = Release|Any CPU
 		{1644F843-DEE0-4760-8EE0-85CF8261B448}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{1644F843-DEE0-4760-8EE0-85CF8261B448}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{1644F843-DEE0-4760-8EE0-85CF8261B448}.Release|Any CPU.ActiveCfg = Release|Any CPU
