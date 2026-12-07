@@ -270,6 +270,23 @@ public class SecureDfuTests
         Assert.Equal("b9bc", lcd[0].Sha256);
     }
 
+    [Fact]
+    public async Task PixlReleasesCanComeFromAFeed()
+    {
+        string? requested = null;
+        var catalog = new FirmwareCatalog(new HttpClient(), (url, _) =>
+        {
+            requested = url;
+            return Task.FromResult(Encoding.UTF8.GetBytes(PixlReleases));
+        });
+
+        var releases = await catalog.GetReleasesAsync(FirmwareProduct.PixlLcd);
+
+        Assert.Equal(FirmwareCatalog.PixlReleasesUrl, requested);
+        Assert.Equal(new[] { "2.16.0", "2.9.1" }, releases.Select(r => r.Version));
+        Assert.True(catalog.CanListReleases(FirmwareProduct.PixlOled));
+    }
+
     [Theory]
     [InlineData("26.10.13", "26.10.4", 1)]
     [InlineData("2.16.0", "2.16.0", 0)]

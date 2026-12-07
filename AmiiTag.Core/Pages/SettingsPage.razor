@@ -111,6 +111,17 @@
         </div>
     </div>
 
+    @if (GitHubReleasesCache.CanSkip)
+    {
+        <h2 class="section-title">Developer</h2>
+        <div class="card">
+            <label class="toggle-row">
+                <input type="checkbox" checked="@(_settings?.SkipGitHubCache ?? false)" @onchange="ToggleSkipGitHubCache" />
+                <span>Skip the GitHub releases cache (debug builds only)</span>
+            </label>
+        </div>
+    }
+
     <h2 class="section-title">About</h2>
     <div class="card">
         <div class="button-row">
@@ -159,6 +170,17 @@
         {
             await Keys.RemoveAsync();
         }
+    }
+
+    private async Task ToggleSkipGitHubCache(ChangeEventArgs e)
+    {
+        if (_settings == null)
+        {
+            return;
+        }
+
+        _settings.SkipGitHubCache = e.Value is true;
+        await SettingsStore.SaveAsync();
     }
 
     private async Task ToggleRandomUid(ChangeEventArgs e)

@@ -43,6 +43,38 @@
         }
     };
 
+    // ------------------------------------------------------------------ JSONP
+
+    // Loads a GitHub API URL as JSONP (its ?callback= form), for where a fetch isn't allowed. Resolves with the JSON
+    // text of the whole payload: { meta: { status, ... }, data: ... }.
+    amiitag.jsonp = function (url, timeoutMs) {
+        return new Promise(function (resolve, reject) {
+            const name = "amiitagJsonp_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2);
+            const script = document.createElement("script");
+            const timer = setTimeout(function () {
+                cleanup();
+                reject(new Error("The request timed out."));
+            }, timeoutMs || 15000);
+
+            function cleanup() {
+                clearTimeout(timer);
+                delete window[name];
+                script.remove();
+            }
+
+            window[name] = function (payload) {
+                cleanup();
+                resolve(JSON.stringify(payload));
+            };
+            script.onerror = function () {
+                cleanup();
+                reject(new Error("The request failed."));
+            };
+            script.src = url + (url.indexOf("?") >= 0 ? "&" : "?") + "callback=" + encodeURIComponent(name);
+            document.head.appendChild(script);
+        });
+    };
+
     // True when running as an installed app (home screen PWA) on iPhone/iPad. That's the only place with no back
     // control at all: browsers have a back button and Android has the system back gesture.
     amiitag.isIosStandalone = function () {

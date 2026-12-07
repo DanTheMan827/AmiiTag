@@ -6,6 +6,7 @@
 @inject IAppNavigator Navigator
 @inject ScreenEvents Screens
 @inject IDatabaseContainer DatabaseContainer
+@inject FirmwareUpdateService Firmware
 
 @switch (_device)
 {
@@ -56,6 +57,25 @@
 
     protected override void OnParametersSet() =>
         _device = DeviceId == null ? null : Manager.GetConnected(DeviceId);
+
+    // Once the screen is up, a newer firmware release is offered (once per connection; checked in the background).
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender && _device is { IsConnected: true } device)
+        {
+            _ = InvokeAsync(async () =>
+            {
+                try
+                {
+                    await Firmware.OfferUpdateAsync(device);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Firmware: update check failed: {ex}");
+                }
+            });
+        }
+    }
 
     private void OpeningChild() => _openingChild = true;
 

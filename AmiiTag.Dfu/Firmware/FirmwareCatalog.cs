@@ -33,11 +33,23 @@ public sealed class FirmwareCatalog
     public const string PixlReleasesUrl = "https://api.github.com/repos/solosky/pixl.js/releases";
 
     private readonly HttpClient _http;
+    private readonly Func<string, CancellationToken, Task<byte[]>>? _gitHubReleases;
 
-    public FirmwareCatalog(HttpClient http)
+    /// <param name="http">For everything that can be fetched directly.</param>
+    /// <param name="gitHubReleases">Reads a GitHub releases API URL (through a cache, or as JSONP where it can't be
+    /// fetched directly); null to fetch it with <paramref name="http"/> every time.</param>
+    public FirmwareCatalog(HttpClient http, Func<string, CancellationToken, Task<byte[]>>? gitHubReleases = null)
     {
         _http = http;
+        _gitHubReleases = gitHubReleases;
     }
+
+    /// <summary>
+    /// False where this product's releases can't even be listed: the Pixl.js in a browser without a way to read
+    /// GitHub's API.
+    /// </summary>
+    public bool CanListReleases(FirmwareProduct product) =>
+        !(OperatingSystem.IsBrowser() && FirmwareProducts.IsPixl(product) && _gitHubReleases == null);
 
     /// <summary>
     /// False where this product's firmware can't be downloaded: the Pixl.js in a browser.
@@ -45,32 +57,46 @@ public sealed class FirmwareCatalog
     public static bool CanDownload(FirmwareProduct product) => !(OperatingSystem.IsBrowser() && FirmwareProducts.IsPixl(product));
 
     /// <summary>
-    /// The releases, newest first.
+    /// The releases, newest first. (In a browser the Pixl.js ones can be listed, through the API's JSONP, but not
+    /// downloaded: see <see cref="CanDownload"/>.)
     /// </summary>
     public async Task<IReadOnlyList<FirmwareRelease>> GetReleasesAsync(FirmwareProduct product, CancellationToken cancellationToken = default)
     {
-        if (!CanDownload(product))
+        if (!CanListReleases(product))
         {
-            throw new NotSupportedException("Pixl.js firmware can't be downloaded in a browser. Download it from GitHub and choose the file instead.");
+            throw new NotSupportedException("Pixl.js releases can't be listed in this browser. See them on GitHub instead.");
+        }
+
+        if (FirmwareProducts.IsPixl(product) && _gitHubReleases != null)
+        {
+            return ParsePixlReleases(await _gitHubReleases(PixlReleasesUrl, cancellationToken), product);
         }
 
         if (FirmwareProducts.IsPixl(product))
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, PixlReleasesUrl);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-            // GitHub's API refuses requests without a user agent (browsers send their own).
-            if (!OperatingSystem.IsBrowser())
-            {
-                request.Headers.UserAgent.Add(new ProductInfoHeaderValue("AmiiTag", "1.0"));
-            }
-
-            using var response = await _http.SendAsync(request, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            return ParsePixlReleases(await response.Content.ReadAsByteArrayAsync(cancellationToken), product);
+            return ParsePixlReleases(await FetchGitHubReleasesAsync(_http, PixlReleasesUrl, cancellationToken), product);
         }
 
         var json = await _http.GetByteArrayAsync(FlashiiboConfigUrl, cancellationToken);
         return ParseFlashiiboConfig(json, product);
+    }
+
+    /// <summary>
+    /// Reads a GitHub releases API URL over HTTP: the JSON array of releases.
+    /// </summary>
+    public static async Task<byte[]> FetchGitHubReleasesAsync(HttpClient http, string apiUrl, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        // GitHub's API refuses requests without a user agent (browsers send their own).
+        if (!OperatingSystem.IsBrowser())
+        {
+            request.Headers.UserAgent.Add(new ProductInfoHeaderValue("AmiiTag", "1.0"));
+        }
+
+        using var response = await http.SendAsync(request, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsByteArrayAsync(cancellationToken);
     }
 
     /// <summary>

@@ -1,9 +1,10 @@
-using System.Diagnostics;
 using AmiiTag.Bluetooth;
 using AmiiTag.Bluetooth.Devices;
 using AmiiTag.Core.Interfaces;
 using AmiiTag.Dfu;
 using AmiiTag.Dfu.Firmware;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace AmiiTag.Core.Services;
 
@@ -29,11 +30,6 @@ public sealed class FirmwareUpdateService
     /// </summary>
     private static readonly TimeSpan FindTimeout = TimeSpan.FromSeconds(30);
 
-    /// <summary>
-    /// How long one attempt to reconnect to an updated device may take.
-    /// </summary>
-    private static readonly TimeSpan ReconnectAttemptTimeout = TimeSpan.FromSeconds(12);
-
     private static readonly HttpClient Http = new();
 
     /// <summary>
@@ -47,16 +43,130 @@ public sealed class FirmwareUpdateService
     private readonly IAppNavigator _navigator;
     private readonly IFileService _files;
     private readonly TagActions _actions;
-    private readonly FirmwareCatalog _catalog = new(Http);
+    private readonly FirmwareCatalog _catalog;
+    private readonly SettingsStore _settings;
+    private readonly ConditionalWeakTable<ITagDevice, object> _offered = new();
+    private readonly HashSet<string> _declined = new(StringComparer.OrdinalIgnoreCase);
     private int _running;
 
-    public FirmwareUpdateService(BleDeviceManager ble, IDialogService dialogs, IAppNavigator navigator, IFileService files, TagActions actions)
+    /// <param name="storage">Where GitHub's releases responses are cached.</param>
+    /// <param name="gitHubReleases">Where GitHub's API can't be fetched directly (the web), how to read the Pixl.js
+    /// releases; null to fetch them.</param>
+    /// <param name="settings">Whether debug builds skip that cache.</param>
+    public FirmwareUpdateService(BleDeviceManager ble, IDialogService dialogs, IAppNavigator navigator, IFileService files, TagActions actions, IAppStorage storage, SettingsStore settings, IGitHubReleasesFeed? gitHubReleases = null)
     {
         _ble = ble;
         _dialogs = dialogs;
         _navigator = navigator;
         _files = files;
         _actions = actions;
+        _settings = settings;
+        // GitHub's API is read through a cache however it's fetched: it allows few unauthenticated requests.
+        Func<string, CancellationToken, Task<byte[]>>? fetch = null;
+        if (gitHubReleases != null)
+        {
+            fetch = gitHubReleases.GetReleasesJsonAsync;
+        }
+        else if (!OperatingSystem.IsBrowser())
+        {
+            fetch = (url, ct) => FirmwareCatalog.FetchGitHubReleasesAsync(Http, url, ct);
+        }
+        var cache = fetch == null ? null : new GitHubReleasesCache(storage, fetch, () => settings.Current.SkipGitHubCache);
+        _catalog = new FirmwareCatalog(Http, cache == null ? null : cache.GetAsync);
+    }
+
+    /// <summary>
+    /// Once per connection: if a newer release than the device's firmware is out, offers to update it (or, for a
+    /// Pixl.js in a browser, which can't download it, says where to get it). Quietly does nothing if the version can't be
+    /// read or the releases can't be fetched; a version turned down isn't offered again until the app restarts.
+    /// </summary>
+    public async Task OfferUpdateAsync(ITagDevice device)
+    {
+        lock (_offered)
+        {
+            if (_offered.TryGetValue(device, out _))
+            {
+                return;
+            }
+
+            _offered.Add(device, new object());
+        }
+
+        await _settings.GetAsync();
+
+        // The Pixl.js and OLED/LCD builds share versions, as do the Pro's Gen 1/2 and Gen 3 builds.
+        FirmwareProduct? product = device switch
+        {
+            FlashiiboDevice => FirmwareProduct.FlashiiboPro,
+            PixlDevice => FirmwareProduct.PixlOled,
+            FlashiiboFobDevice => FirmwareProduct.FlashiiboFob,
+            _ => null,
+        };
+        var installed = device.Firmware;
+        if (product is not { } kind || !FirmwareCatalog.TryParseVersion(installed, out _) || !_catalog.CanListReleases(kind))
+        {
+            return;
+        }
+
+        string? latest;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            latest = FirmwareProducts.IsFlashiiboPro(kind)
+                ? (await _catalog.GetFlashiiboProReleasesAsync(timeout.Token)).FirstOrDefault()?.Version
+                : (await _catalog.GetReleasesAsync(kind, timeout.Token)).FirstOrDefault()?.Version;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Firmware: couldn't check for an update for {device.Name}: {ex.Message}");
+            return;
+        }
+
+        var key = $"{kind}:{latest}";
+        if (latest == null || FirmwareCatalog.CompareVersions(latest, installed) is not > 0 || _declined.Contains(key) ||
+            !device.IsConnected || Volatile.Read(ref _running) != 0)
+        {
+            return;
+        }
+
+        Debug.WriteLine($"Firmware: {device.Name} has {installed}, {latest} is available");
+        if (FirmwareProducts.IsPixl(kind) && !FirmwareCatalog.CanDownload(kind))
+        {
+            _declined.Add(key);
+            if (await _dialogs.ConfirmAsync(
+                    "Firmware update available",
+                    $"{device.Name} has firmware {installed}, and {latest} is out. Browsers can't download Pixl.js firmware from GitHub: download the OLED or LCD zip of the release, then update from the Bluetooth screen with \"{FileOption}\".",
+                    "Open Releases", "Not Now"))
+            {
+                await _navigator.OpenExternalAsync(FirmwareProducts.ReleasesPage(kind));
+            }
+
+            return;
+        }
+
+        if (!await _dialogs.ConfirmAsync(
+                "Firmware update available",
+                $"{device.Name} has firmware {installed}. Update it to {latest}? It restarts into update mode and disconnects while it's updated; keep it close by and charged.",
+                "Update", "Not Now"))
+        {
+            _declined.Add(key);
+            return;
+        }
+
+        if (!device.IsConnected)
+        {
+            return;
+        }
+
+        switch (device)
+        {
+            case PixlDevice pixl:
+                await UpdateDeviceAsync(pixl, latest);
+                break;
+            case FlashiiboFobDevice fob:
+                await UpdateFobAsync(fob, latest);
+                break;
+        }
     }
 
     /// <summary>
@@ -72,7 +182,10 @@ public sealed class FirmwareUpdateService
         /// For a Flashiibo Pro: the generation given before downloading (true for Gen 3), or null when it's left to the
         /// bootloader's name.
         /// </summary>
-        public bool? ChosenGen3 { get; init; }
+        public bool? ChosenGen3
+        {
+            get; init;
+        }
 
         public bool IsFlashiiboPro => Product is { } product && FirmwareProducts.IsFlashiiboPro(product);
     }
@@ -116,22 +229,24 @@ public sealed class FirmwareUpdateService
     /// <summary>
     /// A connected Pixl.js or Flashiibo Pro, which AmiiTag can restart into update mode itself.
     /// </summary>
-    public Task UpdateDeviceAsync(PixlDevice device) => RunExclusiveAsync(async () =>
+    /// <param name="version">A version already agreed to (from <see cref="OfferUpdateAsync"/>): it isn't chosen or
+    /// confirmed again.</param>
+    public Task UpdateDeviceAsync(PixlDevice device, string? version = null) => RunExclusiveAsync(async () =>
     {
         IReadOnlyList<FirmwareProduct> products = device is FlashiiboDevice
             ? [FirmwareProduct.FlashiiboPro]
             : [FirmwareProduct.PixlOled, FirmwareProduct.PixlLcd];
         // A Pro's generation is told by its bootloader's name once AmiiTag has put it into update mode, so both builds are
         // downloaded rather than asking.
-        var selection = await ChooseFirmwareAsync(products, device.Firmware, detectGeneration: true);
+        var selection = await ChooseFirmwareAsync(products, device.Firmware, detectGeneration: true, version: version);
         if (selection == null || !device.IsConnected)
         {
             return;
         }
 
-        if (!await _dialogs.ConfirmAsync(
+        if (version == null && !await _dialogs.ConfirmAsync(
                 $"Update {device.Name}?",
-                $"It restarts into update mode and disconnects, then AmiiTag sends firmware {selection.Version}. Keep it close by and charged until it restarts.",
+                $"It restarts into update mode and disconnects, then AmiiTag sends firmware {selection.Version}. Keep it close by until it restarts.",
                 "Update", "Cancel"))
         {
             return;
@@ -147,31 +262,29 @@ public sealed class FirmwareUpdateService
             return;
         }
 
-        // A Pixl.js doesn't answer straight after an update, so only a Flashiibo Pro's version is read back.
-        var original = device is FlashiiboDevice ? device.Info : null;
         await _ble.DisconnectAsync(device);
-        await FlashAsync(selection, null, original);
+        await FlashAsync(selection, null);
     });
 
     /// <summary>
     /// A connected Flashiibo Fob: it goes into update mode with its button.
     /// </summary>
-    public Task UpdateFobAsync(FlashiiboFobDevice device) => RunExclusiveAsync(async () =>
+    /// <param name="version">A version already agreed to (from <see cref="OfferUpdateAsync"/>): it isn't chosen again.</param>
+    public Task UpdateFobAsync(FlashiiboFobDevice device, string? version = null) => RunExclusiveAsync(async () =>
     {
-        var selection = await ChooseFirmwareAsync([FirmwareProduct.FlashiiboFob], device.Firmware);
+        var selection = await ChooseFirmwareAsync([FirmwareProduct.FlashiiboFob], device.Firmware, version: version);
         if (selection == null)
         {
             return;
         }
 
-        var original = device.Info;
         await _ble.DisconnectAsync(device);
         if (!await _dialogs.ConfirmAsync("Start update mode", $"{FirmwareProducts.DfuInstructions(FirmwareProduct.FlashiiboFob)}\n\nThen continue, and AmiiTag looks for it.", "Continue", "Cancel"))
         {
             return;
         }
 
-        await FlashAsync(selection, null, original);
+        await FlashAsync(selection, null);
     });
 
     private async Task RunExclusiveAsync(Func<Task> update)
@@ -183,6 +296,8 @@ public sealed class FirmwareUpdateService
 
         try
         {
+            // Loaded for the GitHub cache setting.
+            await _settings.GetAsync();
             await update();
         }
         finally
@@ -202,7 +317,8 @@ public sealed class FirmwareUpdateService
     /// would be.</param>
     /// <param name="detectGeneration">A connected Flashiibo Pro, which AmiiTag puts into update mode itself: both builds
     /// are downloaded and its bootloader's name picks one. Otherwise the product chosen says the generation.</param>
-    private async Task<Selection?> ChooseFirmwareAsync(IReadOnlyList<FirmwareProduct> products, string? installed, string? bootloaderName = null, bool detectGeneration = false)
+    /// <param name="version">The version to download without asking, if it's listed.</param>
+    private async Task<Selection?> ChooseFirmwareAsync(IReadOnlyList<FirmwareProduct> products, string? installed, string? bootloaderName = null, bool detectGeneration = false, string? version = null)
     {
         FirmwareProduct product;
         if (products.Count == 1)
@@ -237,8 +353,8 @@ public sealed class FirmwareUpdateService
         }
 
         return FirmwareProducts.IsFlashiiboPro(product)
-            ? await ChooseFlashiiboProAsync(installed, detectGeneration ? (bool?)null : product == FirmwareProduct.FlashiiboProGen3)
-            : await ChooseReleaseAsync(product, installed);
+            ? await ChooseFlashiiboProAsync(installed, detectGeneration ? (bool?)null : product == FirmwareProduct.FlashiiboProGen3, version)
+            : await ChooseReleaseAsync(product, installed, version);
     }
 
     /// <summary>
@@ -262,7 +378,7 @@ public sealed class FirmwareUpdateService
         return FirmwareProducts.Describe(product);
     }
 
-    private async Task<Selection?> ChooseReleaseAsync(FirmwareProduct product, string? installed)
+    private async Task<Selection?> ChooseReleaseAsync(FirmwareProduct product, string? installed, string? version)
     {
         var releases = await _actions.WithProgressAsync("Checking for firmware", (_, ct) => _catalog.GetReleasesAsync(product, ct));
         if (releases == null || !await CheckFoundAsync(releases.Count, product))
@@ -270,7 +386,7 @@ public sealed class FirmwareUpdateService
             return null;
         }
 
-        var picked = await ChooseVersionAsync(releases.Select(r => r.Version).ToList(), installed, _ => null);
+        var picked = await ChooseVersionAsync(releases.Select(r => r.Version).ToList(), installed, _ => null, version);
         if (picked == null)
         {
             return null;
@@ -287,7 +403,7 @@ public sealed class FirmwareUpdateService
     }
 
     /// <param name="gen3">True for Gen 3, false for Gen 1 or 2, null to download both builds.</param>
-    private async Task<Selection?> ChooseFlashiiboProAsync(string? installed, bool? gen3)
+    private async Task<Selection?> ChooseFlashiiboProAsync(string? installed, bool? gen3, string? version)
     {
         var releases = await _actions.WithProgressAsync("Checking for firmware", (_, ct) => _catalog.GetFlashiiboProReleasesAsync(ct));
         if (releases == null)
@@ -307,7 +423,7 @@ public sealed class FirmwareUpdateService
         }
 
         var picked = await ChooseVersionAsync(releases.Select(r => r.Version).ToList(), installed,
-            index => gen3 == null && releases[index].Gen3 == null ? "not for Gen 3" : null);
+            index => gen3 == null && releases[index].Gen3 == null ? "not for Gen 3" : null, version);
         if (picked == null)
         {
             return null;
@@ -352,8 +468,20 @@ public sealed class FirmwareUpdateService
     /// <summary>
     /// The chosen version's index, -1 for a file, or null if cancelled.
     /// </summary>
-    private async Task<int?> ChooseVersionAsync(IReadOnlyList<string> versions, string? installed, Func<int, string?> note)
+    /// <param name="preferred">Chosen without asking when it's listed.</param>
+    private async Task<int?> ChooseVersionAsync(IReadOnlyList<string> versions, string? installed, Func<int, string?> note, string? preferred = null)
     {
+        if (preferred != null)
+        {
+            for (var i = 0; i < versions.Count; i++)
+            {
+                if (FirmwareCatalog.CompareVersions(versions[i], preferred) == 0 || string.Equals(versions[i], preferred, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+        }
+
         var labels = versions.Select((version, index) =>
         {
             var notes = new List<string>();
@@ -445,8 +573,7 @@ public sealed class FirmwareUpdateService
 
     // ---------------------------------------------------------------- Updating
 
-    /// <param name="original">The device as it was before going into update mode, to read its version back after.</param>
-    private async Task FlashAsync(Selection selection, BleDeviceInfo? bootloader, BleDeviceInfo? original = null)
+    private async Task FlashAsync(Selection selection, BleDeviceInfo? bootloader)
     {
         var first = bootloader ?? await FindBootloaderAsync(selection.Product);
         if (first == null)
@@ -498,19 +625,8 @@ public sealed class FirmwareUpdateService
             return;
         }
 
-        // The bootloader confirming the image means it checked it, not that the device runs it: read the version back
-        // from a device that was connected before.
-        var installed = original != null ? await ReadFirmwareAfterUpdateAsync(original) : null;
-        if (installed != null && FirmwareCatalog.CompareVersions(installed, selection.Version) is { } comparison && comparison != 0)
-        {
-            await _dialogs.AlertAsync("The update didn't take",
-                $"AmiiTag sent {what}, but {original!.DisplayName} still reports firmware {installed}. Try again, or update it with nRF Device Firmware Update.");
-        }
-        else if (installed != null)
-        {
-            await _dialogs.AlertAsync("Firmware updated", $"{original!.DisplayName} now has firmware {installed}.");
-        }
-        else if (confirmed == true)
+        // The version isn't read back: the devices restart from an update with Bluetooth off.
+        if (confirmed == true)
         {
             await _dialogs.AlertAsync("Firmware updated", $"{name} took firmware {what} and is restarting with it.");
         }
@@ -573,76 +689,6 @@ public sealed class FirmwareUpdateService
         }
 
         return (package, gen3 ? "Gen 3 build" : "Gen 1/2 build");
-    }
-
-    /// <summary>
-    /// Connects to the updated device once it's back in its firmware and returns the version it reports, or null if it
-    /// couldn't be reached in time (or the check was cancelled).
-    /// </summary>
-    /// <remarks>A platform's connect doesn't always stop when cancelled, so each attempt and the whole check have their
-    /// own deadlines rather than relying on the token; a connection that completes after being given up on is closed.</remarks>
-    private async Task<string?> ReadFirmwareAfterUpdateAsync(BleDeviceInfo original)
-    {
-        if (_ble.Adapter.CanScan)
-        {
-            await _ble.StartScanningAsync();
-        }
-
-        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        var dialog = _dialogs.ShowProgress("Please Wait", $"Checking the firmware on {original.DisplayName}...", cancel);
-        try
-        {
-            // It restarts after the update.
-            await Task.Delay(TimeSpan.FromSeconds(3), cancel.Token);
-            while (true)
-            {
-                // Not disposed: a connect that's given up on may still be holding its token.
-                var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
-                attempt.CancelAfter(ReconnectAttemptTimeout);
-                var connecting = _ble.ConnectAsync(original, null, null, attempt.Token);
-                try
-                {
-                    var device = await connecting.WaitAsync(ReconnectAttemptTimeout, cancel.Token);
-                    var firmware = device.Firmware;
-                    try
-                    {
-                        await _ble.DisconnectAsync(device).WaitAsync(TimeSpan.FromSeconds(5));
-                    }
-                    catch (TimeoutException)
-                    {
-                    }
-
-                    Debug.WriteLine($"Firmware: {original.DisplayName} reports {firmware ?? "no version"} after the update");
-                    return firmware;
-                }
-                catch (Exception ex)
-                {
-                    // Given up on: if it connects after all, don't leave it connected.
-                    if (!connecting.IsCompleted)
-                    {
-                        _ = connecting.ContinueWith(
-                            t => t.IsCompletedSuccessfully ? _ble.DisconnectAsync(t.Result) : Task.CompletedTask,
-                            TaskScheduler.Default).Unwrap();
-                    }
-
-                    if (ex is OperationCanceledException)
-                    {
-                        throw;
-                    }
-
-                    Debug.WriteLine($"Firmware: couldn't reconnect to {original.DisplayName} yet: {ex.Message}");
-                    await Task.Delay(TimeSpan.FromSeconds(2), cancel.Token);
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            return null;
-        }
-        finally
-        {
-            await dialog.DisposeAsync();
-        }
     }
 
     /// <summary>

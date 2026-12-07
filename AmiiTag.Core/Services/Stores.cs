@@ -365,6 +365,11 @@ public sealed class AppSettings
     {
         get; set;
     }
+
+    /// <summary>
+    /// Debug builds only: ask GitHub's API every time instead of using the hour-long cache of its responses.
+    /// </summary>
+    public bool SkipGitHubCache { get; set; }
 }
 
 public sealed class SettingsStore

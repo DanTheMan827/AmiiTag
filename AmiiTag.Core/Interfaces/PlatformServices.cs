@@ -43,6 +43,18 @@ public interface IAppStorage
     Task<IReadOnlyList<string>> ListAsync(string prefix);
 }
 
+/// <summary>
+/// GitHub's releases API where it can't be fetched directly (the web, where the Pixl.js releases are read as JSONP).
+/// Hosts that can use plain HTTP don't register one.
+/// </summary>
+public interface IGitHubReleasesFeed
+{
+    /// <summary>
+    /// The JSON array a GitHub releases API URL returns.
+    /// </summary>
+    Task<byte[]> GetReleasesJsonAsync(string apiUrl, CancellationToken cancellationToken = default);
+}
+
 public interface IQrScanner
 {
     bool IsSupported { get; }

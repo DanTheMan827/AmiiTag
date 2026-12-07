@@ -43,6 +43,9 @@ builder.Services.AddSingleton<IAppStorage, WebAppStorage>();
 builder.Services.AddSingleton<IQrScanner, WebQrScanner>();
 builder.Services.AddSingleton<IFigureImageProvider, WebFigureImageProvider>();
 builder.Services.AddSingleton<IBleAdapter, WebBluetoothAdapter>();
+// Pixl.js release checks: GitHub's API as JSONP (its downloads have no CORS header, so updates can only be announced).
+// Responses are cached for an hour by the shared GitHubReleasesCache.
+builder.Services.AddSingleton<IGitHubReleasesFeed, JsonpGitHubReleasesFeed>();
 
 // NFC: browsers can't send raw NFC commands, but an MFRC522 on a USB serial adapter can be driven over Web Serial.
 builder.Services.AddSingleton<ISerialPortFactory, WebSerialPortFactory>();
