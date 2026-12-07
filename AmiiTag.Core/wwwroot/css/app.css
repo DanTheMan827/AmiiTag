@@ -981,6 +981,11 @@ h1:focus {
 }
 
 /* Translucent and blurred like the navigation bar. Never taller than the window: the text scrolls, the buttons stay. */
+/* Focused when it opens (so Tab moves on to its buttons), without a ring around the whole dialog. */
+.dialog:focus {
+    outline: none;
+}
+
 .dialog {
     display: flex;
     flex-direction: column;
@@ -1704,6 +1709,14 @@ img {
     grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
     gap: 10px;
     margin-bottom: 12px;
+    /* In line with the folder's contents, which are inset inside its drop frame. */
+    padding: 0 10px;
+}
+
+/* The folder takes dropped files: room between its frame (drawn on its edge while dragging) and what's inside. */
+.pixl-folder {
+    padding: 10px;
+    border-radius: var(--radius);
 }
 
 .pixl-drive {
@@ -1767,7 +1780,7 @@ img {
     flex-wrap: wrap;
     align-items: center;
     gap: 2px;
-    margin: 4px 4px 8px;
+    margin: 4px 14px 8px;
     font-size: 14px;
 }
 
@@ -2087,6 +2100,9 @@ img {
     outline: 2px solid var(--accent);
     background-color: var(--accent-tint);
 }
+
+/* A file browser's folder: its padding (see .pixl-folder) keeps the toolbar and tiles clear of the frame, which stays
+   within the page's column. */
 
 /* A page that takes drops: a frame around the window. */
 .app-page.drop-zone::before {

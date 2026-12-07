@@ -1073,7 +1073,9 @@ public sealed class TagActions
     /// <paramref name="cancellable"/>; the dialog closes when the operation succeeds, fails or times out (its own
     /// timeouts, or <see cref="OperationStallTimeout"/> without progress).
     /// </summary>
-    public async Task<T?> WithProgressAsync<T>(string title, Func<IProgress<TransferProgress>, CancellationToken, Task<T>> operation, bool cancellable = false)
+    /// <param name="describe">The dialog's text for a progress report (by default the title with "(current/total)");
+    /// a report with a negative total shows an indeterminate bar.</param>
+    public async Task<T?> WithProgressAsync<T>(string title, Func<IProgress<TransferProgress>, CancellationToken, Task<T>> operation, bool cancellable = false, Func<TransferProgress, string>? describe = null)
     {
         using var cancel = new CancellationTokenSource();
         using var stalled = new CancellationTokenSource(OperationStallTimeout);
@@ -1092,7 +1094,8 @@ public sealed class TagActions
                 {
                 }
 
-                dialog.Update(p.Total > 0 ? $"{title} ({p.Current}/{p.Total})" : title, p.Total > 0 ? p.Fraction : null);
+                var text = describe?.Invoke(p) ?? (p.Total > 0 ? $"{title} ({p.Current}/{p.Total})" : title);
+                dialog.Update(text, p.Total > 0 ? p.Fraction : p.Total < 0 ? ProgressFraction.Indeterminate : null);
             });
 
             // A driver that doesn't watch the token still can't keep the dialog up: past the stall timeout the

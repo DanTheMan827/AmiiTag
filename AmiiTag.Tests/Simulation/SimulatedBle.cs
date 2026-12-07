@@ -233,12 +233,46 @@ public sealed class PixlSimulator : SimulatedUartDevice
         }
 
         Requests.Add((command, payload));
+        // A device still waking up after connecting: these version requests go unanswered.
+        if (command == PixlDevice.CmdGetVersion && IgnoreVersionRequests > 0)
+        {
+            IgnoreVersionRequests--;
+            return;
+        }
+
         var (status, reply) = Handle(command, payload);
+        if (command == PixlDevice.CmdGetVersion && VersionReplyDelay > TimeSpan.Zero)
+        {
+            _ = Task.Delay(VersionReplyDelay).ContinueWith(_ => SendReply(command, status, reply), TaskScheduler.Default);
+            return;
+        }
+
         SendReply(command, status, reply);
     }
 
+    /// <summary>
+    /// How many version requests to leave unanswered (a Pro slow to answer just after connecting).
+    /// </summary>
+    public int IgnoreVersionRequests { get; set; }
+
+    /// <summary>
+    /// How long version replies take (a device that's slow to answer just after connecting).
+    /// </summary>
+    public TimeSpan VersionReplyDelay { get; set; }
+
+    /// <summary>
+    /// Frames sent just before the next reply: the late tail of an earlier reply that was given up on.
+    /// </summary>
+    public List<byte[]> LateFramesBeforeNextReply { get; } = [];
+
     private void SendReply(byte command, byte status, byte[] reply)
     {
+        foreach (var late in LateFramesBeforeNextReply)
+        {
+            Notify(late);
+        }
+
+        LateFramesBeforeNextReply.Clear();
         var offset = 0;
         ushort sequence = 0;
         do

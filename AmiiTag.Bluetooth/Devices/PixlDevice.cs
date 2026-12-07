@@ -154,6 +154,12 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
     private IBleCharacteristic? _write;
     private BleNotificationQueue? _responses;
     private int _framePayload = MaxFramePayload;
+    private bool _unfinishedReply;
+
+    /// <summary>
+    /// How long the device must be quiet before a reply that was given up on counts as finished.
+    /// </summary>
+    private static readonly TimeSpan DrainQuietTime = TimeSpan.FromMilliseconds(300);
 
     public PixlDevice(IBleConnection connection) : base(connection)
     {
@@ -345,7 +351,8 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
                 var frames = BuildWriteFrames(id, data, _framePayload);
                 progress?.Report(new TransferProgress(0, data.Length));
                 var sent = new Progress<int>(frame => progress?.Report(new TransferProgress(Math.Min(data.Length, frame * (_framePayload - 1)), data.Length)));
-                await ExchangeAsync(CmdWriteFile, frames, TimeSpan.FromSeconds(15), null, sent, cancellationToken);
+                // The device may pause to write its flash: a long wait (as long as the apps wait for a write to be confirmed).
+                await ExchangeAsync(CmdWriteFile, frames, TimeSpan.FromSeconds(30), null, sent, cancellationToken);
                 progress?.Report(new TransferProgress(data.Length, data.Length));
 
                 // Closing commits the file, so its failure matters here.
@@ -468,6 +475,28 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
     /// <summary>
     /// Writes frames, then collects the reply message.
     /// </summary>
+    private BleException Disconnected() =>
+        new($"{Name} disconnected. Keep it close by, connect to it again and try again.");
+
+    /// <summary>
+    /// Discards frames until the device has been quiet for <see cref="DrainQuietTime"/> (at most a few seconds).
+    /// </summary>
+    private static async Task DrainAsync(BleNotificationQueue responses, CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                await responses.ReceiveAsync(DrainQuietTime, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                return;
+            }
+        }
+    }
+
     private async Task<byte[]> ExchangeAsync(byte command, IReadOnlyList<byte[]> frames, TimeSpan? timeout, IProgress<int>? received, IProgress<int>? sent, CancellationToken cancellationToken)
     {
         var responses = _responses ?? throw new BleException("The Pixl.js isn't connected.");
@@ -475,42 +504,87 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
         var wait = timeout ?? ResponseTimeout;
 
         await _lock.WaitAsync(cancellationToken);
+        var complete = false;
+
+        // A dropped connection ends the wait straight away, rather than after the reply timeout.
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        void OnDisconnected(object? sender, EventArgs e)
+        {
+            try
+            {
+                linked.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        Connection.Disconnected += OnDisconnected;
+        var token = linked.Token;
         try
         {
+            if (!Connection.IsConnected)
+            {
+                throw Disconnected();
+            }
+
+            // The rest of a reply that was given up on (cancelled, or timed out) may still be arriving: let it finish
+            // first, so none of it is taken for this one's.
+            if (_unfinishedReply)
+            {
+                await DrainAsync(responses, token);
+                _unfinishedReply = false;
+            }
+
             responses.Clear();
             for (var i = 0; i < frames.Count; i++)
             {
-                await write.WriteAsync(frames[i], true, cancellationToken);
+                await write.WriteAsync(frames[i], true, token);
                 sent?.Report(i + 1);
             }
 
             var output = new List<byte>();
             var status = (byte)0;
-            var first = true;
+            var expected = 0;
             while (true)
             {
-                var frame = await responses.ReceiveAsync(wait, cancellationToken);
+                var frame = await responses.ReceiveAsync(wait, token);
                 if (frame.Length < HeaderLength || frame[0] != command)
                 {
                     // A late reply to something earlier, or noise.
                     continue;
                 }
 
-                if (first)
+                // Frames are numbered from 0 within each reply. One out of order is the tail of an earlier reply to
+                // the same command (a long folder listing that was cancelled, say); a 0 is a reply starting.
+                var chunk = BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(2));
+                var sequence = chunk & ~MoreChunks;
+                if (sequence != expected)
                 {
-                    status = frame[1];
-                    first = false;
+                    if (sequence != 0)
+                    {
+                        continue;
+                    }
+
+                    output.Clear();
+                    expected = 0;
                 }
 
+                if (expected == 0)
+                {
+                    status = frame[1];
+                }
+
+                expected = (expected + 1) & ~MoreChunks;
                 output.AddRange(frame.AsSpan(HeaderLength).ToArray());
                 received?.Report(output.Count);
-                var chunk = BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(2));
                 if ((chunk & MoreChunks) == 0)
                 {
                     break;
                 }
             }
 
+            complete = true;
             if (status != 0)
             {
                 throw new PixlException(command, status);
@@ -518,8 +592,22 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
 
             return output.ToArray();
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !Connection.IsConnected)
+        {
+            throw Disconnected();
+        }
+        catch (TimeoutException) when (!Connection.IsConnected)
+        {
+            throw Disconnected();
+        }
         finally
         {
+            Connection.Disconnected -= OnDisconnected;
+            if (!complete)
+            {
+                _unfinishedReply = true;
+            }
+
             _lock.Release();
         }
     }

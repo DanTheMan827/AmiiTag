@@ -189,6 +189,21 @@ public class PixlTests
     }
 
     [Fact]
+    public async Task ReadFolder_IgnoresTheTailOfAnEarlierListing()
+    {
+        // A long listing that was cancelled: its 13th frame (more to come) arrives after the next request was sent.
+        var (sim, device) = await ConnectAsync();
+        sim.AddFile("E:/amiibo/real.bin", new byte[540]);
+        var name = System.Text.Encoding.UTF8.GetBytes("22800000002c0002.png");
+        byte[] stale = [PixlDevice.CmdReadFolder, 0, 0x0C, 0x80, (byte)name.Length, 0, .. name, 0x04, 0x03, 0, 0, 0, 0];
+        sim.LateFramesBeforeNextReply.Add(stale);
+
+        var entries = await device.ReadFolderAsync("E:/amiibo");
+
+        Assert.Equal(new[] { "real.bin" }, entries.Select(e => e.Name));
+    }
+
+    [Fact]
     public async Task FolderOperations_Work()
     {
         var (sim, device) = await ConnectAsync();

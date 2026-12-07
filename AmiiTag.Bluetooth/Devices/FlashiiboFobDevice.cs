@@ -46,6 +46,12 @@ public sealed class FlashiiboFobDevice : UartPacketDeviceBase, ICommandTagDevice
         {
             var response = await SendAndWaitAsync(Handshake, cancellationToken, HandshakeTimeout, requireNonEmpty: true);
 
+            // Only a framed reply (02 ... 03) is the Fob's: anything else (a Pro's 02 00 00 00, say) isn't one.
+            if (!IsFramedReply(response))
+            {
+                return false;
+            }
+
             Firmware = ParseFirmware(response);
             return true;
         }
@@ -54,6 +60,12 @@ public sealed class FlashiiboFobDevice : UartPacketDeviceBase, ICommandTagDevice
             return false;
         }
     }
+
+    /// <summary>
+    /// A reply in the Fob's framing: 02, length, ... 03.
+    /// </summary>
+    public static bool IsFramedReply(ReadOnlySpan<byte> response) =>
+        response.Length >= 5 && response[0] == 0x02 && response[^1] == 0x03;
 
     public static string? ParseFirmware(ReadOnlySpan<byte> response)
     {

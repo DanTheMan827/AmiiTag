@@ -31,7 +31,17 @@ public interface IDialogService
 public interface IProgressDialog : IAsyncDisposable
 {
     /// <summary>
-    /// Updates the text and, optionally, a 0-1 progress value.
+    /// Updates the text and, optionally, a 0-1 progress value (<see cref="ProgressFraction.Indeterminate"/> for a bar
+    /// with no known end).
     /// </summary>
     void Update(string? message, double? fraction = null);
+}
+
+public static class ProgressFraction
+{
+    /// <summary>
+    /// An indeterminate progress bar: work is under way but its size isn't known yet (where a platform has no such bar,
+    /// a spinner or the text alone).
+    /// </summary>
+    public const double Indeterminate = double.NaN;
 }

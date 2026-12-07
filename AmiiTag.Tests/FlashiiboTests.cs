@@ -53,7 +53,7 @@ public sealed class FlashiiboTests
     {
         var sim = new FobSimulator();
         var device = Assert.IsType<FlashiiboFobDevice>(
-            await new TagDeviceDetector().ConnectAsync(new Adapter(sim), sim.Device));
+            await QuickDetector.ConnectAsync(new Adapter(sim), sim.Device));
 
         Assert.Equal("V1.2.3", device.Firmware);
         await device.WriteTagAsync(new TagDump(new byte[TagDump.DataLength]));
@@ -97,6 +97,52 @@ public sealed class FlashiiboTests
 
         Assert.Equal("V1.2.3", FlashiiboFobDevice.ParseFirmware(response));
         Assert.Null(FlashiiboFobDevice.ParseFirmware([0x02, 0x01, 0x89]));
+    }
+
+    // The Fob doesn't answer the Pro's probes, so they're kept short here.
+    private static TagDeviceDetector QuickDetector { get; } = new()
+    {
+        FlashiiboProProbeTimeout = TimeSpan.FromMilliseconds(100),
+        FlashiiboLateReplyWait = TimeSpan.Zero,
+    };
+
+    [Fact]
+    public async Task SlowProIsAskedAgainAndNeverSentTheFobHandshake()
+    {
+        // Just after connecting, a Pro can miss the first version request. The Fob handshake starts with 02, the Pro's
+        // enter-DFU command, so it must not follow.
+        var sim = new PixlSimulator("Flashiibo Pro 3") { Version = "26.12.4", IgnoreVersionRequests = 1 };
+
+        var device = await QuickDetector.ConnectAsync(new Adapter(sim), sim.Device);
+
+        Assert.IsType<FlashiiboDevice>(device);
+        Assert.False(sim.EnteredDfu);
+        Assert.DoesNotContain(sim.Received, frame => frame.Length > 0 && frame[0] == PixlDevice.CmdEnterDfu);
+    }
+
+    [Fact]
+    public async Task ProAnsweringLateIsAskedAgainRatherThanSentTheFobHandshake()
+    {
+        // Both quick probes time out, but the answers arrive while it's still watching: it's a Pro.
+        var sim = new PixlSimulator("Flashiibo Pro 3") { VersionReplyDelay = TimeSpan.FromMilliseconds(150) };
+        var detector = new TagDeviceDetector
+        {
+            FlashiiboProProbeTimeout = TimeSpan.FromMilliseconds(50),
+            FlashiiboLateReplyWait = TimeSpan.FromSeconds(1),
+        };
+
+        var device = await detector.ConnectAsync(new Adapter(sim), sim.Device);
+
+        Assert.IsType<FlashiiboDevice>(device);
+        Assert.False(sim.EnteredDfu);
+        Assert.DoesNotContain(sim.Received, frame => frame.Length > 0 && frame[0] == PixlDevice.CmdEnterDfu);
+    }
+
+    [Fact]
+    public void ProDfuAcknowledgementIsNotAFobHandshake()
+    {
+        Assert.False(FlashiiboFobDevice.IsFramedReply([0x02, 0x00, 0x00, 0x00]));
+        Assert.True(FlashiiboFobDevice.IsFramedReply([0x02, 0x01, 0x89, 0x88, 0x03]));
     }
 
     private sealed class Adapter(IBleConnection connection) : IBleAdapter

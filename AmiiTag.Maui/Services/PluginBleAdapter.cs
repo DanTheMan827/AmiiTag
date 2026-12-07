@@ -495,7 +495,9 @@ internal sealed class PluginBleCharacteristic : IBleCharacteristic
         }
     }
 
-    private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(5);
+    // Long enough for a device busy writing its flash (a Flashiibo Pro deep into a big upload took over 5 seconds to
+    // confirm a write, then carried on); a Pixl.js file write waits as long for its reply.
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(30);
 
     public async Task<byte[]> ReadAsync(CancellationToken cancellationToken = default)
     {

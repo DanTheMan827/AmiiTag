@@ -1,4 +1,5 @@
 using AmiiTag.Core.Interfaces;
+using AmiiTag.Core.Services;
 using iOSPage = Microsoft.Maui.Controls.PlatformConfiguration.iOSSpecific.Page;
 using iOSPresentation = Microsoft.Maui.Controls.PlatformConfiguration.iOSSpecific.UIModalPresentationStyle;
 
@@ -12,6 +13,13 @@ public sealed class MauiDialogService : IDialogService
 {
     // Progress dialogs on screen, newest last (main thread only).
     private static readonly List<NativeProgressHandle> ActiveProgress = [];
+
+    private readonly ModalState _modal;
+
+    public MauiDialogService(ModalState modal)
+    {
+        _modal = modal;
+    }
 
     private static Page RequirePage() => MauiNavigator.CurrentPage ?? throw new InvalidOperationException("No page is showing.");
 
@@ -50,10 +58,12 @@ public sealed class MauiDialogService : IDialogService
     /// (Windows refuses a second ContentDialog; UIKit won't present over an alert reliably), so the progress dialog
     /// steps aside and comes back after. Android stacks dialogs, so there it stays.
     /// </summary>
-    private static Task AboveProgressAsync(Func<Task> show) => AboveProgressAsync(async () => { await show(); return true; });
+    private Task AboveProgressAsync(Func<Task> show) => AboveProgressAsync(async () => { await show(); return true; });
 
-    private static async Task<T> AboveProgressAsync<T>(Func<Task<T>> show)
+    private async Task<T> AboveProgressAsync<T>(Func<Task<T>> show)
     {
+        // The page behind is inert while it's up: the WebView keeps keyboard focus behind a native dialog.
+        using var blocking = _modal.Enter();
 #if IOS || MACCATALYST || WINDOWS
         var hidden = new List<NativeProgressHandle>();
         foreach (var handle in ActiveProgress.ToList())
@@ -82,11 +92,14 @@ public sealed class MauiDialogService : IDialogService
 
     public IProgressDialog ShowProgress(string title, string? message = null, CancellationTokenSource? cancellation = null)
     {
+        // A progress dialog has no button to take keyboard focus (on Windows, Tab went on into the page behind it), so
+        // the page is inert until it closes.
+        var blocking = _modal.Enter();
         if (NativeProgressDialog.Create(title, message, cancellation) is { } native)
         {
             var handle = new NativeProgressHandle(native);
             handle.Start();
-            return handle;
+            return new BlockingProgress(handle, blocking);
         }
 
         var page = new ProgressPage(title, message, cancellation);
@@ -98,7 +111,27 @@ public sealed class MauiDialogService : IDialogService
             }
         });
 
-        return new ProgressHandle(page, shown);
+        return new BlockingProgress(new ProgressHandle(page, shown), blocking);
+    }
+
+    /// <summary>
+    /// A progress dialog that keeps the page inert (<see cref="ModalState"/>) until it's closed.
+    /// </summary>
+    private sealed class BlockingProgress(IProgressDialog inner, IDisposable blocking) : IProgressDialog
+    {
+        public void Update(string? message, double? fraction = null) => inner.Update(message, fraction);
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await inner.DisposeAsync();
+            }
+            finally
+            {
+                blocking.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -310,7 +343,13 @@ internal sealed class ProgressPage : ContentPage
     {
         _message.Text = message;
         _message.IsVisible = !string.IsNullOrEmpty(message);
-        if (fraction is double value)
+        if (fraction is double unknown && double.IsNaN(unknown))
+        {
+            // No indeterminate bar here: the spinner.
+            _progress.IsVisible = false;
+            _spinner.IsVisible = true;
+        }
+        else if (fraction is double value)
         {
             _progress.IsVisible = true;
             _spinner.IsVisible = false;

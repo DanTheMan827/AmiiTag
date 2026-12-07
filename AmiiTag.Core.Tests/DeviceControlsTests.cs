@@ -34,9 +34,14 @@ public class DeviceControlsTests : BunitContext
         Services.AddSingleton(new KeyStore(DispatchProxy.Create<IAppStorage, EmptyProxy>()));
         Services.AddSingleton<AmiiboLookup>();
         Services.AddSingleton<ContextMenus>();
+        Services.AddSingleton<ModalState>();
         Services.AddSingleton<IFigureImageProvider, DirectFigureImageProvider>();
         Services.AddSingleton(new AppEnvironment { Platform = AppEnvironment.PlatformType.Windows });
-        Services.AddSingleton(new TagActions(null!, null!, _dialogs, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!));
+        var actions = new TagActions(null!, null!, _dialogs, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!);
+        Services.AddSingleton(actions);
+        // The Pixl.js and Fob screens offer firmware updates from their settings.
+        var storage = DispatchProxy.Create<IAppStorage, EmptyProxy>();
+        Services.AddSingleton(new FirmwareUpdateService(null!, _dialogs, DispatchProxy.Create<IAppNavigator, EmptyProxy>(), _files, actions, storage, new SettingsStore(storage)));
     }
 
     [Fact]

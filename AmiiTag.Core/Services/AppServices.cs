@@ -270,6 +270,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddAmiiTagCore(this IServiceCollection services)
     {
         services.AddSingleton<PlatformMessages>();
+        services.AddSingleton<ModalState>();
         services.AddSingleton<KeyStore>();
         services.AddSingleton<SignatureStore>();
         services.AddSingleton<LockOnLibrary>();

@@ -336,7 +336,7 @@ else
     }
 
     private Task<byte[]?> ReadFile(PixlEntry entry) =>
-        Actions.WithProgressAsync($"Downloading {entry.Name}", (progress, ct) => Device.ReadFileAsync(entry.Path, entry.Size, progress, ct));
+        Actions.WithProgressAsync($"Downloading {entry.Name}", (progress, ct) => Device.ReadFileAsync(entry.Path, entry.Size, progress, ct), cancellable: true);
 
     private async Task OpenFile(PixlEntry entry)
     {
@@ -367,7 +367,8 @@ else
 
     /// <summary>
     /// Downloads a folder with everything in it (subfolders too) as a zip named after it, keeping the folder structure.
-    /// One progress dialog covers listing the folders and reading every file.
+    /// One progress dialog, which can be cancelled, covers it: an indeterminate bar while every folder is listed (counting the files and adding up
+    /// their sizes), then the bytes read against that total (or files, if the listings gave no sizes).
     /// </summary>
     private async Task DownloadFolder(string? folder)
     {
@@ -376,7 +377,8 @@ else
             return;
         }
 
-        var zip = await Actions.WithProgressAsync($"Downloading {FolderName(folder)}", async (progress, ct) =>
+        var title = $"Downloading {FolderName(folder)}";
+        var zip = await Actions.WithProgressAsync(title, async (progress, ct) =>
         {
             // Everything under the folder first: files with their path inside it, and the empty folders (kept in the zip).
             var files = new List<(string Path, string Entry, long Size)>();
@@ -386,7 +388,7 @@ else
             while (pending.Count > 0)
             {
                 var (path, prefix) = pending.Dequeue();
-                progress.Report(new TransferProgress(0, 1, $"Listing {path}"));
+                progress.Report(new TransferProgress(0, -1, $"Listing {path} ({Count(files.Count, "file")} found)"));
                 var entries = await Device.ReadFolderAsync(path, ct);
                 if (entries.Count == 0 && prefix.Length > 0)
                 {
@@ -402,10 +404,14 @@ else
                     }
                     else
                     {
-                        files.Add((entry.Path, name, entry.Size));
+                        files.Add((entry.Path, name, Math.Max(0, entry.Size)));
                     }
                 }
             }
+
+            var totalBytes = files.Sum(f => f.Size);
+            var bySize = totalBytes > 0;
+            var tally = new TransferTally(progress, files.Count, bySize ? totalBytes : files.Count, bySize);
 
             using var buffer = new MemoryStream();
             using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
@@ -418,17 +424,18 @@ else
                 for (var i = 0; i < files.Count; i++)
                 {
                     var (path, entryName, size) = files[i];
-                    progress.Report(new TransferProgress(i, files.Count, path));
-                    var data = await Device.ReadFileAsync(path, size, null, ct);
+                    tally.StartFile(i, path);
+                    var data = await Device.ReadFileAsync(path, size, bySize ? tally.FileProgress() : null, ct);
+                    tally.FinishFile(size);
                     var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
                     await using var stream = entry.Open();
                     await stream.WriteAsync(data, ct);
                 }
             }
 
-            progress.Report(new TransferProgress(files.Count, files.Count));
+            tally.Complete();
             return (Files: files.Count, Data: buffer.ToArray());
-        });
+        }, cancellable: true, describe: p => p.Message ?? title);
 
         if (zip.Data == null)
         {
@@ -489,6 +496,8 @@ else
             return;
         }
 
+        // Names first (asking about any the Pixl.js can't take), then everything in one go.
+        var plan = new List<(string Folder, string Name, PickedFile File)>();
         foreach (var file in files)
         {
             var name = Path.GetFileName(file.Name);
@@ -508,18 +517,10 @@ else
                 }
             }
 
-            var ok = await Actions.WithProgressAsync($"Uploading {name}", async (progress, ct) =>
-            {
-                await Device.WriteFileAsync(PixlPath.Combine(folder, name), file.Data, progress, ct);
-                await TagMetaAsync(PixlPath.Combine(folder, name), file.Data, ct);
-                return true;
-            });
-
-            if (!ok)
-            {
-                break;
-            }
+            plan.Add((folder, name, file));
         }
+
+        await WritePlanAsync(folder, plan);
 
         // Dropping onto a folder row stays in the folder being shown.
         await OpenFolder(_path ?? folder);
@@ -557,57 +558,201 @@ else
             plan.Add((target, parts[^1], file));
         }
 
-        if (plan.Count > 0)
-        {
-            await Actions.WithProgressAsync($"Uploading {plan.Count} file{(plan.Count == 1 ? "" : "s")}", async (progress, ct) =>
-            {
-                // The subfolders known in each folder: read once, then kept up to date as folders are created.
-                var subfolders = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-
-                async Task EnsureFolderAsync(string path)
-                {
-                    if (string.Equals(path, folder, StringComparison.OrdinalIgnoreCase) || PixlPath.Parent(path) is not { } parent)
-                    {
-                        return;
-                    }
-
-                    await EnsureFolderAsync(parent);
-                    if (!subfolders.TryGetValue(parent, out var known))
-                    {
-                        known = (await Device.ReadFolderAsync(parent, ct)).Where(entry => entry.IsFolder)
-                            .Select(entry => entry.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        subfolders[parent] = known;
-                    }
-
-                    if (known.Add(PixlPath.GetName(path)))
-                    {
-                        await Device.CreateFolderAsync(path, ct);
-                        subfolders[path] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    }
-                }
-
-                for (var i = 0; i < plan.Count; i++)
-                {
-                    var (target, name, file) = plan[i];
-                    var path = PixlPath.Combine(target, name);
-                    progress.Report(new TransferProgress(i, plan.Count, path));
-                    await EnsureFolderAsync(target);
-                    await Device.WriteFileAsync(path, file.Data, null, ct);
-                    await TagMetaAsync(path, file.Data, ct);
-                }
-
-                progress.Report(new TransferProgress(plan.Count, plan.Count));
-                return true;
-            });
-        }
-
-        if (skipped.Count > 0)
+        var written = await WritePlanAsync(folder, plan);
+        if (written && skipped.Count > 0)
         {
             await Dialogs.AlertAsync("Some files weren't uploaded",
                 $"The Pixl.js can't take these names: {string.Join(", ", skipped.Take(20))}{(skipped.Count > 20 ? $" and {skipped.Count - 20} more" : string.Empty)}.");
         }
 
         await OpenFolder(_path ?? folder);
+    }
+
+    /// <summary>
+    /// A drive's capacity when it doesn't report one: the most that's uploaded to it at once.
+    /// </summary>
+    private const long AssumedDriveBytes = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Writes the planned files (creating the folders on the way, under <paramref name="root"/>) behind one progress
+    /// dialog that follows the bytes sent against their total, with a Cancel button: the files written before then stay,
+    /// and the one being written is removed. Turned down up front if they don't fit the drive's free
+    /// space (or <see cref="AssumedDriveBytes"/> when the drive doesn't report its size). Returns false if nothing was
+    /// written because of that, or it failed or was cancelled.
+    /// </summary>
+    private async Task<bool> WritePlanAsync(string root, IReadOnlyList<(string Folder, string Name, PickedFile File)> plan)
+    {
+        if (plan.Count == 0)
+        {
+            return true;
+        }
+
+        var totalBytes = plan.Sum(p => (long)p.File.Data.Length);
+        if (await SpaceProblemAsync(root, totalBytes) is { } problem)
+        {
+            await Dialogs.AlertAsync("Not enough space", problem);
+            return false;
+        }
+
+        var title = plan.Count == 1 ? $"Uploading {plan[0].Name}" : $"Uploading {Count(plan.Count, "file")}";
+        return await Actions.WithProgressAsync(title, async (progress, ct) =>
+        {
+            // Bluetooth sends at a steady rate, so the bytes sent are a fair measure of how far along it is.
+            var bySize = totalBytes > 0;
+            var tally = new TransferTally(progress, plan.Count, bySize ? totalBytes : plan.Count, bySize);
+
+            // The subfolders known in each folder: read once, then kept up to date as folders are created.
+            var subfolders = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+            async Task EnsureFolderAsync(string path)
+            {
+                if (string.Equals(path, root, StringComparison.OrdinalIgnoreCase) || PixlPath.Parent(path) is not { } parent)
+                {
+                    return;
+                }
+
+                await EnsureFolderAsync(parent);
+                if (!subfolders.TryGetValue(parent, out var known))
+                {
+                    known = (await Device.ReadFolderAsync(parent, ct)).Where(entry => entry.IsFolder)
+                        .Select(entry => entry.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    subfolders[parent] = known;
+                }
+
+                if (known.Add(PixlPath.GetName(path)))
+                {
+                    await Device.CreateFolderAsync(path, ct);
+                    subfolders[path] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                }
+            }
+
+            for (var i = 0; i < plan.Count; i++)
+            {
+                var (target, name, file) = plan[i];
+                var path = PixlPath.Combine(target, name);
+                tally.StartFile(i, path);
+                await EnsureFolderAsync(target);
+                try
+                {
+                    try
+                    {
+                        await Device.WriteFileAsync(path, file.Data, bySize ? tally.FileProgress() : null, ct);
+                    }
+                    catch (Exception ex) when (ex is TimeoutException or BleException and not PixlException && Device.IsConnected && !ct.IsCancellationRequested)
+                    {
+                        // A device busy with its flash can stall now and then deep into a big upload: give it a moment
+                        // and write the file again from the start (opening it for writing truncates it).
+                        System.Diagnostics.Debug.WriteLine($"Pixl.js: writing {path} failed ({ex.Message}), trying again");
+                        await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                        tally.StartFile(i, path);
+                        await Device.WriteFileAsync(path, file.Data, bySize ? tally.FileProgress() : null, ct);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Cancelled partway through a file: don't leave the part that was sent (the files before it stay).
+                    try
+                    {
+                        await Device.DeleteAsync(path, CancellationToken.None);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Pixl.js: couldn't remove the partly uploaded {path}: {ex.Message}");
+                    }
+
+                    throw;
+                }
+
+                tally.FinishFile(file.Data.Length);
+                await TagMetaAsync(path, file.Data, ct);
+            }
+
+            tally.Complete();
+            return true;
+        }, cancellable: true, describe: p => p.Message ?? title);
+    }
+
+    /// <summary>
+    /// Why <paramref name="bytes"/> won't fit on the drive holding <paramref name="folder"/>, or null if they will.
+    /// The drive's free space is read fresh where possible.
+    /// </summary>
+    private async Task<string?> SpaceProblemAsync(string folder, long bytes)
+    {
+        var label = char.ToUpperInvariant(folder.FirstOrDefault());
+        var drives = _drives;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            drives = await Device.GetDrivesAsync(timeout.Token);
+            _drives = drives;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Pixl.js: couldn't refresh the drives before uploading: {ex.Message}");
+        }
+
+        var drive = drives?.FirstOrDefault(d => char.ToUpperInvariant(d.Label) == label);
+        var reportsSize = drive is { TotalBytes: > 0 };
+        var available = reportsSize ? drive!.FreeBytes : AssumedDriveBytes;
+        if (bytes <= available)
+        {
+            return null;
+        }
+
+        return reportsSize
+            ? $"That's {FormatSize(bytes)}, but drive {label}: only has {FormatSize(available)} free."
+            : $"That's {FormatSize(bytes)}. Drive {label}: doesn't report its size, so at most {FormatSize(AssumedDriveBytes)} is uploaded to it at once.";
+    }
+
+    private static string Count(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
+
+    /// <summary>
+    /// Progress across several files, as bytes against their total (or files done, when sizes aren't known), with the
+    /// dialog's text saying where it's up to.
+    /// </summary>
+    private sealed class TransferTally(IProgress<TransferProgress> progress, int files, long total, bool bySize)
+    {
+        private long _done;
+        private int _index;
+        private string _path = string.Empty;
+
+        public void StartFile(int index, string path)
+        {
+            _index = index;
+            _path = path;
+            Report(_done);
+        }
+
+        /// <summary>
+        /// Relays one file's progress (bytes of that file) as progress across them all.
+        /// </summary>
+        public IProgress<TransferProgress> FileProgress() => new Relay(this, _done);
+
+        public void FinishFile(long size)
+        {
+            _done += bySize ? size : 1;
+            Report(_done);
+        }
+
+        public void Complete()
+        {
+            _index = files;
+            Report(total);
+        }
+
+        private void Report(long current)
+        {
+            var text = bySize
+                ? $"{FormatSize(Math.Min(current, total))} of {FormatSize(total)}"
+                : $"{Math.Min(current, total)} of {Count((int)total, "file")}";
+            var where = _index < files ? $" ({_index + 1} of {files}: {_path})" : string.Empty;
+            progress.Report(new TransferProgress((int)Math.Min(current, int.MaxValue), (int)Math.Min(total, int.MaxValue), text + where));
+        }
+
+        private sealed class Relay(TransferTally tally, long offset) : IProgress<TransferProgress>
+        {
+            public void Report(TransferProgress value) => tally.Report(offset + Math.Max(0, value.Current));
+        }
     }
 
     private async Task AddCharacter(AmiiboFigure figure)
@@ -770,7 +915,22 @@ else
     /// </summary>
     public async Task FormatDrive(PixlDrive drive)
     {
-        if (await Actions.WithProgressAsync($"Formatting {drive.Label}:", async (_, ct) => { await Device.FormatDriveAsync(drive.Label, ct); return true; }))
+        // Whether the drive can be read afterwards: a Flashiibo Pro reports it mounted but can't open it until restarted.
+        var readable = await Actions.WithProgressAsync($"Formatting {drive.Label}:", async (_, ct) =>
+        {
+            await Device.FormatDriveAsync(drive.Label, ct);
+            try
+            {
+                await Device.ReadFolderAsync(drive.RootPath, ct);
+                return (bool?)true;
+            }
+            catch (PixlException)
+            {
+                return false;
+            }
+        });
+
+        if (readable != null)
         {
             _path = null;
             _entries = null;
@@ -778,6 +938,12 @@ else
             await OnCanGoBackChanged.InvokeAsync(false);
             await LoadDrives();
             StateHasChanged();
+        }
+
+        if (readable == false)
+        {
+            await Dialogs.AlertAsync($"Drive {drive.Label}: formatted",
+                $"{Device.Name} can't open the drive until it restarts. Turn it off and on again, then connect to it again.");
         }
     }
 

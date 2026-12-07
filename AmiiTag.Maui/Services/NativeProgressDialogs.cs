@@ -148,7 +148,8 @@ internal sealed class AppleProgressAlert : INativeProgressDialog
     public void Update(string? message, double? fraction)
     {
         _message = message;
-        _fraction = fraction ?? _fraction;
+        // NaN asks for an indeterminate bar: no fraction (yet), which Android and Windows draw as one.
+        _fraction = fraction is double unknown && double.IsNaN(unknown) ? null : fraction ?? _fraction;
         if (_alert == null)
         {
             return;
@@ -312,7 +313,8 @@ internal sealed class AndroidProgressDialog : INativeProgressDialog
     public void Update(string? message, double? fraction)
     {
         _message = message;
-        _fraction = fraction ?? _fraction;
+        // NaN asks for an indeterminate bar: no fraction (yet), which Android and Windows draw as one.
+        _fraction = fraction is double unknown && double.IsNaN(unknown) ? null : fraction ?? _fraction;
         Apply();
     }
 
@@ -458,7 +460,8 @@ internal sealed class WindowsProgressDialog : INativeProgressDialog
     public void Update(string? message, double? fraction)
     {
         _message = message;
-        _fraction = fraction ?? _fraction;
+        // NaN asks for an indeterminate bar: no fraction (yet), which Android and Windows draw as one.
+        _fraction = fraction is double unknown && double.IsNaN(unknown) ? null : fraction ?? _fraction;
         Apply();
     }
 

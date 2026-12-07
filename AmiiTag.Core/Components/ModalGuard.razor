@@ -1,0 +1,59 @@
+@implements IAsyncDisposable
+@inject ModalState Modal
+@inject IJSRuntime JS
+
+@* Makes this page inert while a native dialog (the apps' alerts and progress dialogs) is over it: a WebView keeps
+   keyboard focus behind one, so Tab would otherwise still reach the page's controls. The web's own dialogs (DialogHost)
+   do this themselves. *@
+
+@code {
+    private IJSObjectReference? _module;
+    private bool _blocked;
+
+    protected override void OnInitialized() => Modal.Changed += OnChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && Modal.IsBlocked)
+        {
+            await ApplyAsync();
+        }
+    }
+
+    private void OnChanged(object? sender, EventArgs e) => _ = InvokeAsync(ApplyAsync);
+
+    private async Task ApplyAsync()
+    {
+        var blocked = Modal.IsBlocked;
+        if (blocked == _blocked)
+        {
+            return;
+        }
+
+        _blocked = blocked;
+        try
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/AmiiTag.Core/js/modal.js");
+            await _module.InvokeVoidAsync("setBlocked", blocked);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+            // The page is going away, or isn't rendered interactively.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Modal.Changed -= OnChanged;
+        if (_module != null)
+        {
+            try
+            {
+                await _module.DisposeAsync();
+            }
+            catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException)
+            {
+            }
+        }
+    }
+}

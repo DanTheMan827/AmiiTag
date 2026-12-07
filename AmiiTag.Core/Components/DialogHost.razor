@@ -1,13 +1,15 @@
 @using AmiiTag.Core.Services.Web
 @implements IDisposable
 @inject IDialogService DialogService
+@inject IJSRuntime JS
 
 @if (_service != null)
 {
     @foreach (var dialog in _service.Dialogs)
     {
-        <div class="dialog-backdrop" @key="dialog">
-            <div class="dialog @(dialog.Kind == DialogKind.Choose ? "action-sheet" : "")" role="dialog" aria-modal="true" aria-label="@dialog.Title">
+        @* data-modal-layer: modal.js makes everything else (dialogs under the top one too) inert while it's up. *@
+        <div class="dialog-backdrop" @key="dialog" data-modal-layer>
+            <div class="dialog @(dialog.Kind == DialogKind.Choose ? "action-sheet" : "")" role="dialog" aria-modal="true" aria-label="@dialog.Title" tabindex="-1">
                 <div class="dialog-body">
                     <div class="dialog-title">@dialog.Title</div>
                     @if (!string.IsNullOrEmpty(dialog.Message))
@@ -16,7 +18,12 @@
                     }
                     @if (dialog.Kind == DialogKind.Progress)
                     {
-                        @if (dialog.Fraction is double fraction)
+                        @if (dialog.Fraction is double unknown && double.IsNaN(unknown))
+                        {
+                            @* No value: the browser draws an indeterminate bar. *@
+                            <progress class="dialog-progress"></progress>
+                        }
+                        else if (dialog.Fraction is double fraction)
                         {
                             <progress class="dialog-progress" max="1" value="@fraction.ToString(System.Globalization.CultureInfo.InvariantCulture)"></progress>
                         }
@@ -88,7 +95,33 @@
         }
     }
 
+    private IJSObjectReference? _module;
+    private int _shown;
+
     private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    /// <summary>
+    /// Once the dialogs are drawn: the page behind them (and any dialog under the top one) is made inert, so Tab
+    /// can't reach it, and usable again when the last one closes.
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var count = _service?.Dialogs.Count ?? 0;
+        if (count == _shown)
+        {
+            return;
+        }
+
+        _shown = count;
+        try
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/AmiiTag.Core/js/modal.js");
+            await _module.InvokeVoidAsync("setBlocked", count > 0);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+        }
+    }
 
     public void Dispose()
     {
@@ -96,5 +129,7 @@
         {
             _service.Changed -= OnChanged;
         }
+
+        _ = _module?.DisposeAsync().AsTask().ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
     }
 }

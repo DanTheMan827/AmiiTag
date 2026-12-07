@@ -148,18 +148,20 @@ public sealed class TagDeviceDetector
         }
 
         // Both products may advertise a name containing "Flashiibo", despite using incompatible protocols. Probe the
-        // Pro's harmless version command first. Only send the Fob handshake if that gets no valid Pro response: its
-        // first byte is the Pro protocol's enter-DFU command, so it must never be the first probe sent to a Pro.
+        // Pro's harmless version command first. Only send the Fob handshake when no Pro has answered at all: its first
+        // byte is the Pro protocol's enter-DFU command, so a Pro that gets it restarts into its bootloader. A Pro can
+        // take a while to answer just after connecting, so it's given time, asked twice, and any late answer to either
+        // request (watched for throughout) rules the Fob handshake out.
         if (HasFlashiiboName(connection.Device.Name))
         {
             status?.Report("Checking for Flashiibo...");
-            var flashiibo = new FlashiiboDevice(connection) { ProbeTimeout = PixlProbeTimeout };
-            if (await flashiibo.InitializeAsync(cancellationToken))
+            var pro = await ProbePixlProtocolAsync(
+                connection, timeout => new FlashiiboDevice(connection) { ProbeTimeout = timeout },
+                FlashiiboProProbeTimeout, attempts: 2, FlashiiboLateReplyWait, "a Flashiibo Pro", cancellationToken);
+            if (pro != null)
             {
-                return flashiibo;
+                return pro;
             }
-
-            flashiibo.Detach();
 
             status?.Report("Checking for Flashiibo Fob...");
             var fob = new FlashiiboFobDevice(connection) { HandshakeTimeout = FlashiiboFobProbeTimeout };
@@ -175,14 +177,16 @@ public sealed class TagDeviceDetector
         // Flask, Slide) last, through their JavaScript console.
         // Pixl.js before AmiLoop: the AmiLoop handshake starts with 02, which is the Pixl.js's "enter DFU" command,
         // whereas the Pixl.js version request (01 00 00 00) is ignored by the others.
+        // A Pixl.js always advertises as "Pixl.js" (it can't be renamed), so it's normally set up by name before this;
+        // the quick probe here doesn't wait for late answers (which would slow detecting everything else).
         status?.Report("Checking for Pixl.js...");
-        var pixl = new PixlDevice(connection) { ProbeTimeout = PixlProbeTimeout };
-        if (await pixl.InitializeAsync(cancellationToken))
+        var pixl = await ProbePixlProtocolAsync(
+            connection, timeout => new PixlDevice(connection) { ProbeTimeout = timeout },
+            PixlProbeTimeout, attempts: 1, TimeSpan.Zero, "a Pixl.js", cancellationToken);
+        if (pixl != null)
         {
             return pixl;
         }
-
-        pixl.Detach();
 
         status?.Report("Checking for AmiLoop...");
         var amiloop = new AmiLoopDevice(connection);
@@ -346,10 +350,109 @@ public sealed class TagDeviceDetector
     };
 
     /// <summary>
+    /// Probes for a device on the Pixl.js protocol (a Pixl.js, or a Flashiibo Pro, whose firmware is a fork of it):
+    /// its version request, <paramref name="attempts"/> times. The probe that follows on the same connection (the Fob's
+    /// or the AmiLoop's handshake) starts with 02, this protocol's enter-DFU command, so a device that answers too late
+    /// mustn't get it: answers are watched for throughout and for <paramref name="lateReplyWait"/> after, and one that
+    /// arrives means it's asked again, never handed on to the next probe.
+    /// </summary>
+    /// <returns>The device, or null if nothing answered like one.</returns>
+    /// <exception cref="BleException">It answered, but too slowly to finish setting up.</exception>
+    private static async Task<PixlDevice?> ProbePixlProtocolAsync(
+        IBleConnection connection,
+        Func<TimeSpan, PixlDevice> create,
+        TimeSpan probeTimeout,
+        int attempts,
+        TimeSpan lateReplyWait,
+        string description,
+        CancellationToken cancellationToken)
+    {
+        IBleCharacteristic? notify = null;
+        try
+        {
+            notify = await connection.GetCharacteristicAsync(BleUuids.NordicUartService, BleUuids.NordicUartNotify, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+        }
+
+        var answered = false;
+        void Watch(object? sender, byte[] frame)
+        {
+            if (frame.Length >= PixlDevice.HeaderLength && frame[0] == PixlDevice.CmdGetVersion && frame[1] == 0)
+            {
+                answered = true;
+            }
+        }
+
+        if (notify != null)
+        {
+            notify.ValueUpdated += Watch;
+        }
+
+        try
+        {
+            for (var attempt = 0; attempt < attempts; attempt++)
+            {
+                var device = create(probeTimeout);
+                if (await device.InitializeAsync(cancellationToken))
+                {
+                    return device;
+                }
+
+                device.Detach();
+            }
+
+            if (!answered && lateReplyWait > TimeSpan.Zero)
+            {
+                await Task.Delay(lateReplyWait, cancellationToken);
+            }
+
+            if (!answered)
+            {
+                return null;
+            }
+
+            // It's one, but it answered too late: ask once more, with plenty of time.
+            var again = create(probeTimeout < SlowAnswerTimeout ? SlowAnswerTimeout : probeTimeout + probeTimeout);
+            if (await again.InitializeAsync(cancellationToken))
+            {
+                return again;
+            }
+
+            again.Detach();
+            throw new BleException($"{connection.Device.DisplayName} answered like {description} but is slow to respond. Connect to it again.");
+        }
+        finally
+        {
+            if (notify != null)
+            {
+                notify.ValueUpdated -= Watch;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The version request's timeout once a device has shown it's on the Pixl.js protocol but answers slowly.
+    /// </summary>
+    private static readonly TimeSpan SlowAnswerTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
     /// How long to wait for a Pixl.js to answer its version request while probing an unknown device. A Pixl.js answers
     /// within a connection interval or two; anything else never does, so a short wait keeps detecting the others quick.
     /// </summary>
     public TimeSpan PixlProbeTimeout { get; init; } = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>
+    /// How long to wait for a Flashiibo Pro to answer its version request (asked twice) before trying the Fob's
+    /// handshake. Generous: a Pro that misses it gets the handshake, whose first byte restarts it into its bootloader.
+    /// </summary>
+    public TimeSpan FlashiiboProProbeTimeout { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// After both Pro probes go unanswered, how long to keep watching for a late answer before the Fob handshake.
+    /// </summary>
+    public TimeSpan FlashiiboLateReplyWait { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// How long to wait for a Flashiibo Fob handshake while distinguishing the two Flashiibo protocols.
