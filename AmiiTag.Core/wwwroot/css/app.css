@@ -981,6 +981,70 @@ h1:focus {
 }
 
 /* Translucent and blurred like the navigation bar. Never taller than the window: the text scrolls, the buttons stay. */
+/* A file's properties (Pixl.js browser): a wider dialog of labelled fields. */
+.dialog.properties-dialog {
+    width: min(100%, 420px);
+    max-height: calc(100dvh - 32px);
+}
+
+.properties-dialog .dialog-body {
+    overflow-y: auto;
+    text-align: left;
+}
+
+.properties-dialog .dialog-title {
+    overflow-wrap: anywhere;
+}
+
+.properties-info {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 12px;
+    margin: 8px 0 4px;
+    font-size: 13px;
+}
+
+.properties-info dt {
+    color: var(--text-secondary);
+}
+
+.properties-info dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.properties-field {
+    display: block;
+    margin-top: 12px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.properties-field .dialog-input {
+    margin-top: 4px;
+    font-weight: 400;
+}
+
+.properties-dialog .toggle-row {
+    margin-top: 8px;
+}
+
+.field-hint {
+    display: block;
+    margin-top: 2px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 400;
+}
+
+.field-hint.error {
+    color: var(--destructive);
+}
+
+.dialog-input.monospace {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
 /* Focused when it opens (so Tab moves on to its buttons), without a ring around the whole dialog. */
 .dialog:focus {
     outline: none;

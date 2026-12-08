@@ -20,18 +20,40 @@ public sealed record PixlDrive(char Label, string Name, bool IsAvailable, long T
 }
 
 /// <summary>
-/// Extra information the Pixl.js keeps with a file.
+/// Extra information the Pixl.js keeps with a file or folder (fw/application/src/mod/vfs/vfs_meta.h).
 /// </summary>
-/// <param name="Notes">A note shown on the device (up to 90 bytes of UTF-8).</param>
-/// <param name="Hidden">Hidden from the device's amiibo list (still shown in file managers).</param>
-/// <param name="AmiiboId">The amiibo ID (head + tail, 16 hex digits) for files in the amiibo data folder.</param>
-public sealed record PixlFileMeta(string? Notes = null, bool Hidden = false, string? AmiiboId = null)
+/// <param name="Notes">A note shown on the device with an amiibo (up to 90 bytes of UTF-8).</param>
+/// <param name="Hidden">Left out of the device's file lists (still shown in file managers).</param>
+/// <param name="AmiiboId">The amiibo ID (head + tail, 16 hex digits), which names an amiibo without reading it.</param>
+/// <param name="ReadOnly">The device won't save changes a game makes to the amiibo while it's emulated.</param>
+/// <param name="System">Marked as a system file (the firmware defines the flag but doesn't act on it).</param>
+/// <param name="OtherFlags">Flag bits this app doesn't know, kept as they are.</param>
+public sealed record PixlFileMeta(string? Notes = null, bool Hidden = false, string? AmiiboId = null, bool ReadOnly = false, bool System = false, byte OtherFlags = 0)
 {
     public const int MaxNotesBytes = 90;
 
     public static PixlFileMeta Empty { get; } = new();
 
-    public bool IsEmpty => string.IsNullOrEmpty(Notes) && !Hidden && AmiiboId == null;
+    /// <summary>
+    /// The flags byte: 01 hidden, 02 system, 04 read-only.
+    /// </summary>
+    public byte Flags => (byte)(OtherFlags & ~(PixlDevice.FlagHidden | PixlDevice.FlagSystem | PixlDevice.FlagReadOnly)
+                                | (Hidden ? PixlDevice.FlagHidden : 0)
+                                | (System ? PixlDevice.FlagSystem : 0)
+                                | (ReadOnly ? PixlDevice.FlagReadOnly : 0));
+
+    public bool IsEmpty => string.IsNullOrEmpty(Notes) && Flags == 0 && AmiiboId == null;
+
+    /// <summary>
+    /// The meta with this flags byte (the known bits as properties, the rest kept).
+    /// </summary>
+    public PixlFileMeta WithFlags(byte flags) => this with
+    {
+        Hidden = (flags & PixlDevice.FlagHidden) != 0,
+        System = (flags & PixlDevice.FlagSystem) != 0,
+        ReadOnly = (flags & PixlDevice.FlagReadOnly) != 0,
+        OtherFlags = (byte)(flags & ~(PixlDevice.FlagHidden | PixlDevice.FlagSystem | PixlDevice.FlagReadOnly)),
+    };
 }
 
 /// <summary>
@@ -148,6 +170,8 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
     public const byte MetaFlags = 0x02;
     public const byte MetaAmiibo = 0x03;
     public const byte FlagHidden = 0x01;
+    public const byte FlagSystem = 0x02;
+    public const byte FlagReadOnly = 0x04;
 
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly SemaphoreSlim _fileLock = new(1, 1);
@@ -671,10 +695,10 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
             output.AddRange(notes);
         }
 
-        if (meta.Hidden)
+        if (meta.Flags != 0)
         {
             output.Add(MetaFlags);
-            output.Add(FlagHidden);
+            output.Add(meta.Flags);
         }
 
         if (meta.AmiiboId is { Length: 16 } id)
@@ -705,7 +729,7 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
         }
 
         string? notes = null;
-        var hidden = false;
+        byte flags = 0;
         string? amiiboId = null;
         var i = 0;
         while (i < meta.Length)
@@ -719,7 +743,7 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
             }
             else if (type == MetaFlags && i < meta.Length)
             {
-                hidden = (meta[i++] & FlagHidden) != 0;
+                flags = meta[i++];
             }
             else if (type == MetaAmiibo && i + 8 <= meta.Length)
             {
@@ -734,7 +758,7 @@ public class PixlDevice : TagDeviceBase, IFileTagDevice
             }
         }
 
-        return new PixlFileMeta(notes, hidden, amiiboId);
+        return new PixlFileMeta(notes, AmiiboId: amiiboId).WithFlags(flags);
     }
 
     public override void Detach()

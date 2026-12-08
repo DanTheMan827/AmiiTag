@@ -307,6 +307,24 @@ public class PixlTests
         Assert.Throws<BleException>(() => PixlDevice.EncodeMeta(new PixlFileMeta(new string('x', 91))));
     }
 
+    [Fact]
+    public void Meta_KeepsEveryFlag()
+    {
+        // The firmware's flags: 01 hidden, 02 system, 04 read-only; a bit this app doesn't know is kept too.
+        var parsed = PixlDevice.ParseMeta([PixlDevice.MetaFlags, 0x86]);
+
+        Assert.False(parsed.Hidden);
+        Assert.True(parsed.System);
+        Assert.True(parsed.ReadOnly);
+        Assert.Equal(0x86, parsed.Flags);
+
+        // Changing the notes or hiding it leaves the other flags as they were.
+        var changed = parsed with { Notes = "Hi", Hidden = true };
+        Assert.Equal(0x87, PixlDevice.ParseMeta(PixlDevice.EncodeMeta(changed)).Flags);
+        Assert.Equal(new byte[] { PixlDevice.MetaNotes, 2, (byte)'H', (byte)'i', PixlDevice.MetaFlags, 0x87 }, PixlDevice.EncodeMeta(changed));
+        Assert.True(new PixlFileMeta(ReadOnly: true) is { IsEmpty: false, Flags: PixlDevice.FlagReadOnly });
+    }
+
     [Theory]
     [InlineData("E:/amiibo", "E:/")]
     [InlineData("E:/amiibo/fav", "E:/amiibo")]

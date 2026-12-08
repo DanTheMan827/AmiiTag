@@ -111,12 +111,18 @@ else
               OnPicked="AddCharacter"
               OnCancelled="() => _pickerOpen = false" />
 
+@if (_properties is { } editing)
+{
+    <PixlPropertiesDialog @key="editing" Entry="editing" OnSave="SaveProperties" OnCancel="() => _properties = null" />
+}
+
 @code {
     private IReadOnlyList<PixlDrive>? _drives;
     private PixlDrive? _drive;
     private string? _path;
     private IReadOnlyList<PixlEntry>? _entries;
     private bool _pickerOpen;
+    private PixlEntry? _properties;
     private bool _isNavigating;
     private readonly FolderNavigationHistory _history = new();
     [Parameter] public EventCallback<bool> OnCanGoBackChanged { get; set; }
@@ -303,6 +309,11 @@ else
             parts.Add("Hidden");
         }
 
+        if (entry.Meta.ReadOnly)
+        {
+            parts.Add("Read-only");
+        }
+
         return string.Join(" · ", parts);
     }
 
@@ -320,6 +331,7 @@ else
                 new("Open", () => OpenFolder(entry.Path), IsDefault: true),
                 new("Download", () => DownloadFolder(entry.Path)),
                 new("Rename", () => Rename(entry)),
+                new("Properties", () => ShowProperties(entry)),
                 new("Delete", () => Delete(entry), IsDestructive: true),
             ];
         }
@@ -329,8 +341,8 @@ else
             new("Open", () => OpenFile(entry), IsDefault: true),
             new("Download", () => Download(entry)),
             new("Rename", () => Rename(entry)),
-            new("Edit notes", () => EditNotes(entry)),
             new(entry.Meta.Hidden ? "Show on device" : "Hide on device", () => UpdateMeta(entry, entry.Meta with { Hidden = !entry.Meta.Hidden })),
+            new("Properties", () => ShowProperties(entry)),
             new("Delete", () => Delete(entry), IsDestructive: true),
         ];
     }
@@ -380,9 +392,10 @@ else
         var title = $"Downloading {FolderName(folder)}";
         var zip = await Actions.WithProgressAsync(title, async (progress, ct) =>
         {
-            // Everything under the folder first: files with their path inside it, and the empty folders (kept in the zip).
-            var files = new List<(string Path, string Entry, long Size)>();
-            var emptyFolders = new List<string>();
+            // Everything under the folder first: files and folders, with their paths inside it and what the device keeps
+            // with them (which the zip keeps too).
+            var files = new List<(string Path, string Entry, long Size, PixlFileMeta Meta)>();
+            var folders = new List<PixlArchive.Item>();
             var pending = new Queue<(string Path, string Entry)>();
             pending.Enqueue((folder, string.Empty));
             while (pending.Count > 0)
@@ -390,21 +403,17 @@ else
                 var (path, prefix) = pending.Dequeue();
                 progress.Report(new TransferProgress(0, -1, $"Listing {path} ({Count(files.Count, "file")} found)"));
                 var entries = await Device.ReadFolderAsync(path, ct);
-                if (entries.Count == 0 && prefix.Length > 0)
-                {
-                    emptyFolders.Add(prefix);
-                }
-
                 foreach (var entry in entries)
                 {
                     var name = prefix + entry.Name;
                     if (entry.IsFolder)
                     {
+                        folders.Add(new PixlArchive.Item(name, null, entry.Meta));
                         pending.Enqueue((entry.Path, name + "/"));
                     }
                     else
                     {
-                        files.Add((entry.Path, name, Math.Max(0, entry.Size)));
+                        files.Add((entry.Path, name, Math.Max(0, entry.Size), entry.Meta));
                     }
                 }
             }
@@ -413,28 +422,18 @@ else
             var bySize = totalBytes > 0;
             var tally = new TransferTally(progress, files.Count, bySize ? totalBytes : files.Count, bySize);
 
-            using var buffer = new MemoryStream();
-            using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            var items = new List<PixlArchive.Item>(folders);
+            for (var i = 0; i < files.Count; i++)
             {
-                foreach (var empty in emptyFolders)
-                {
-                    archive.CreateEntry(empty);
-                }
-
-                for (var i = 0; i < files.Count; i++)
-                {
-                    var (path, entryName, size) = files[i];
-                    tally.StartFile(i, path);
-                    var data = await Device.ReadFileAsync(path, size, bySize ? tally.FileProgress() : null, ct);
-                    tally.FinishFile(size);
-                    var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
-                    await using var stream = entry.Open();
-                    await stream.WriteAsync(data, ct);
-                }
+                var (path, entryName, size, meta) = files[i];
+                tally.StartFile(i, path);
+                var data = await Device.ReadFileAsync(path, size, bySize ? tally.FileProgress() : null, ct);
+                tally.FinishFile(size);
+                items.Add(new PixlArchive.Item(entryName, data, meta));
             }
 
             tally.Complete();
-            return (Files: files.Count, Data: buffer.ToArray());
+            return (Files: items.Count, Data: PixlArchive.Create(items));
         }, cancellable: true, describe: p => p.Message ?? title);
 
         if (zip.Data == null)
@@ -443,7 +442,7 @@ else
             return;
         }
 
-        if (zip.Files == 0 && zip.Data.Length <= 22)
+        if (zip.Files == 0)
         {
             await Dialogs.AlertAsync("Nothing to download", $"{folder} is empty.");
             return;
@@ -486,6 +485,40 @@ else
     {
         if (folder == null)
         {
+            return;
+        }
+
+        // A zip (a folder downloaded from here, say) can be extracted, keeping the properties it recorded.
+        var remaining = new List<PickedFile>();
+        foreach (var file in files)
+        {
+            if (file.RelativePath?.Contains('/') == true || !file.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || !PixlArchive.IsZip(file.Data))
+            {
+                remaining.Add(file);
+                continue;
+            }
+
+            var stem = Path.GetFileNameWithoutExtension(file.Name).Trim();
+            var choice = await Dialogs.ChooseAsync(file.Name,
+                [$"Extract into {folder}", $"Extract into a new folder \"{stem}\"", "Upload the zip file itself"]);
+            switch (choice)
+            {
+                case 0:
+                    await ExtractArchiveAsync(folder, null, file);
+                    break;
+                case 1:
+                    await ExtractArchiveAsync(folder, stem, file);
+                    break;
+                case 2:
+                    remaining.Add(file);
+                    break;
+            }
+        }
+
+        files = remaining;
+        if (files.Count == 0)
+        {
+            await OpenFolder(_path ?? folder);
             return;
         }
 
@@ -569,6 +602,95 @@ else
     }
 
     /// <summary>
+    /// The most a zip may unpack to before it's even looked at (well over any device's drive).
+    /// </summary>
+    private const long MaxArchiveBytes = 64 * 1024 * 1024;
+
+    /// <summary>
+    /// Uploads what's in a zip to <paramref name="folder"/> (or a new folder in it), recreating its folders and the
+    /// properties it recorded (<see cref="PixlArchive"/>). Names the device can't take are left out and listed.
+    /// </summary>
+    private async Task ExtractArchiveAsync(string folder, string? newFolder, PickedFile zip)
+    {
+        var root = folder;
+        if (newFolder != null)
+        {
+            if (PixlPath.ValidateName(newFolder, folder) is { } folderProblem)
+            {
+                await Dialogs.AlertAsync("Invalid folder name", $"{newFolder}: {folderProblem}");
+                return;
+            }
+
+            root = PixlPath.Combine(folder, newFolder);
+        }
+
+        IReadOnlyList<PixlArchive.Item> items;
+        try
+        {
+            if (PixlArchive.UncompressedSize(zip.Data) > MaxArchiveBytes)
+            {
+                await Dialogs.AlertAsync("Zip too big", $"{zip.Name} unpacks to more than {FormatSize(MaxArchiveBytes)}, far more than the device holds.");
+                return;
+            }
+
+            items = PixlArchive.Read(zip.Data);
+        }
+        catch (InvalidDataException ex)
+        {
+            await Dialogs.AlertAsync("Couldn't open the zip", ex.Message);
+            return;
+        }
+
+        var skipped = new List<string>();
+        var plan = new List<(string Folder, string Name, PickedFile File)>();
+        var folders = new List<string>();
+        var meta = new Dictionary<string, PixlFileMeta>(StringComparer.Ordinal);
+        if (newFolder != null)
+        {
+            folders.Add(root);
+        }
+
+        foreach (var item in items)
+        {
+            var parts = item.Path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var target = root;
+            string? problem = null;
+            for (var i = 0; i < parts.Length && problem == null; i++)
+            {
+                problem = PixlPath.ValidateName(parts[i], target);
+                if (problem == null && (item.IsFolder || i < parts.Length - 1))
+                {
+                    target = PixlPath.Combine(target, parts[i]);
+                }
+            }
+
+            if (parts.Length == 0 || problem != null)
+            {
+                skipped.Add($"{item.Path} ({problem ?? "no name"})");
+                continue;
+            }
+
+            if (item.IsFolder)
+            {
+                folders.Add(target);
+                meta[target] = item.Meta;
+            }
+            else
+            {
+                plan.Add((target, parts[^1], new PickedFile(parts[^1], item.Data!, item.Path)));
+                meta[PixlPath.Combine(target, parts[^1])] = item.Meta;
+            }
+        }
+
+        var written = await WritePlanAsync(folder, plan, folders, meta);
+        if (written && skipped.Count > 0)
+        {
+            await Dialogs.AlertAsync("Some files weren't uploaded",
+                $"The device can't take these names: {string.Join(", ", skipped.Take(20))}{(skipped.Count > 20 ? $" and {skipped.Count - 20} more" : string.Empty)}.");
+        }
+    }
+
+    /// <summary>
     /// A drive's capacity when it doesn't report one: the most that's uploaded to it at once.
     /// </summary>
     private const long AssumedDriveBytes = 16 * 1024 * 1024;
@@ -580,9 +702,13 @@ else
     /// space (or <see cref="AssumedDriveBytes"/> when the drive doesn't report its size). Returns false if nothing was
     /// written because of that, or it failed or was cancelled.
     /// </summary>
-    private async Task<bool> WritePlanAsync(string root, IReadOnlyList<(string Folder, string Name, PickedFile File)> plan)
+    /// <param name="folders">Folders to create even if nothing goes in them (from a zip).</param>
+    /// <param name="meta">Properties for files and folders by their path on the device (from a zip): applied after
+    /// writing them (with a file's amiibo ID read from it where none is given).</param>
+    private async Task<bool> WritePlanAsync(string root, IReadOnlyList<(string Folder, string Name, PickedFile File)> plan,
+        IReadOnlyCollection<string>? folders = null, IReadOnlyDictionary<string, PixlFileMeta>? meta = null)
     {
-        if (plan.Count == 0)
+        if (plan.Count == 0 && (folders == null || folders.Count == 0))
         {
             return true;
         }
@@ -595,6 +721,10 @@ else
         }
 
         var title = plan.Count == 1 ? $"Uploading {plan[0].Name}" : $"Uploading {Count(plan.Count, "file")}";
+        if (plan.Count == 0)
+        {
+            title = "Creating folders";
+        }
         return await Actions.WithProgressAsync(title, async (progress, ct) =>
         {
             // Bluetooth sends at a steady rate, so the bytes sent are a fair measure of how far along it is.
@@ -624,6 +754,11 @@ else
                     await Device.CreateFolderAsync(path, ct);
                     subfolders[path] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 }
+            }
+
+            foreach (var path in folders ?? [])
+            {
+                await EnsureFolderAsync(path);
             }
 
             for (var i = 0; i < plan.Count; i++)
@@ -664,7 +799,16 @@ else
                 }
 
                 tally.FinishFile(file.Data.Length);
-                await TagMetaAsync(path, file.Data, ct);
+                await TagMetaAsync(path, file.Data, meta?.GetValueOrDefault(path), ct);
+            }
+
+            // The folders' properties last, once everything is in them.
+            foreach (var path in folders ?? [])
+            {
+                if (meta?.GetValueOrDefault(path) is { IsEmpty: false } folderMeta)
+                {
+                    await Device.UpdateMetaAsync(path, folderMeta, ct);
+                }
             }
 
             tally.Complete();
@@ -792,18 +936,21 @@ else
     }
 
     /// <summary>
-    /// Records the amiibo ID with an uploaded amiibo, so lists (here and on the device) can name it without reading it.
+    /// Gives an uploaded file its properties: those recorded for it (from a zip), with the amiibo ID read from it when
+    /// none is recorded, so lists (here and on the device) can name it without reading it.
     /// </summary>
-    private async Task TagMetaAsync(string path, byte[] data, CancellationToken ct)
+    private async Task TagMetaAsync(string path, byte[] data, PixlFileMeta? stored, CancellationToken ct)
     {
-        if (!TagDump.TryCreate(data, out var dump) || dump == null || !dump.HasAmiiboId)
+        var meta = stored ?? PixlFileMeta.Empty;
+        meta = meta with { AmiiboId = meta.AmiiboId ?? PixlArchive.IdInFile(data) };
+        if (meta.IsEmpty)
         {
             return;
         }
 
         try
         {
-            await Device.UpdateMetaAsync(path, new PixlFileMeta(AmiiboId: dump.AmiiboIdHex.ToLowerInvariant()), ct);
+            await Device.UpdateMetaAsync(path, meta, ct);
         }
         catch (PixlException)
         {
@@ -860,22 +1007,48 @@ else
         }
     }
 
-    private async Task EditNotes(PixlEntry entry)
+    private Task ShowProperties(PixlEntry entry)
     {
-        var notes = await Dialogs.PromptAsync("Notes", $"Shown with {entry.Name} on the Pixl.js (up to {PixlFileMeta.MaxNotesBytes} bytes).", entry.Meta.Notes ?? string.Empty, PixlFileMeta.MaxNotesBytes);
-        if (notes == null)
+        _properties = entry;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Applies the properties dialog's changes: a rename, then the meta (at the new path). The dialog closes first, so
+    /// the progress dialog is the only one up.
+    /// </summary>
+    private async Task SaveProperties((string? Name, PixlFileMeta? Meta) changes)
+    {
+        var entry = _properties;
+        _properties = null;
+        StateHasChanged();
+        if (entry == null || (changes.Name == null && changes.Meta == null))
         {
             return;
         }
 
-        notes = notes.Trim();
-        if (Encoding.UTF8.GetByteCount(notes) > PixlFileMeta.MaxNotesBytes)
+        var folder = PixlPath.Parent(entry.Path) ?? _path ?? entry.Path;
+        var path = entry.Path;
+        await Actions.WithProgressAsync("Saving", async (_, ct) =>
         {
-            await Dialogs.AlertAsync("Notes too long", $"Notes can be up to {PixlFileMeta.MaxNotesBytes} bytes.");
-            return;
-        }
+            if (changes.Name is { } name)
+            {
+                var renamed = PixlPath.Combine(folder, name);
+                await Device.RenameAsync(path, renamed, ct);
+                path = renamed;
+            }
 
-        await UpdateMeta(entry, entry.Meta with { Notes = notes.Length == 0 ? null : notes });
+            if (changes.Meta is { } meta)
+            {
+                await Device.UpdateMetaAsync(path, meta, ct);
+            }
+
+            return true;
+        });
+
+        // Even when it failed partway (renamed, but the rest not saved), so the list shows what's there.
+        await Reload();
     }
 
     private async Task UpdateMeta(PixlEntry entry, PixlFileMeta meta)

@@ -1,0 +1,180 @@
+@using System.Text
+@implements IAsyncDisposable
+@inject AmiiboLookup Lookup
+@inject IJSRuntime JS
+
+@* A file's or folder's properties on a Pixl.js or Flashiibo Pro: its name and what the firmware keeps with it
+   (fw/application/src/mod/vfs/vfs_meta.h): notes, the hidden, read-only and system flags, and the amiibo ID. *@
+
+<div class="dialog-backdrop" data-modal-layer @onkeydown="OnKeyDown">
+    <form class="dialog properties-dialog" role="dialog" aria-modal="true" aria-labelledby="properties-title" tabindex="-1"
+          @onsubmit="Save" @onsubmit:preventDefault="true">
+        <div class="dialog-body">
+            <div class="dialog-title" id="properties-title">@Entry.Name</div>
+
+            <dl class="properties-info">
+                <dt>Kind</dt>
+                <dd>@(Entry.IsFolder ? "Folder" : "File")@(Entry.IsFolder || Entry.Size <= 0 ? "" : $", {FormatSize(Entry.Size)}")</dd>
+                <dt>Location</dt>
+                <dd>@(PixlPath.Parent(Entry.Path) ?? Entry.Path)</dd>
+            </dl>
+
+            <label class="properties-field">
+                <span>Name</span>
+                <input class="dialog-input" @bind="_name" @bind:event="oninput" maxlength="@PixlDevice.MaxNameBytes" autofocus />
+                @if (NameProblem is { } nameProblem)
+                {
+                    <span class="field-hint error">@nameProblem</span>
+                }
+            </label>
+
+            <label class="properties-field">
+                <span>Notes</span>
+                <input class="dialog-input" @bind="_notes" @bind:event="oninput" placeholder="Shown with the amiibo on the device" />
+                <span class="field-hint @(NotesBytes > PixlFileMeta.MaxNotesBytes ? "error" : "")">@NotesBytes of @PixlFileMeta.MaxNotesBytes bytes</span>
+            </label>
+
+            <label class="toggle-row">
+                <input type="checkbox" @bind="_hidden" />
+                <span>Hidden <span class="field-hint">Left out of the device's lists</span></span>
+            </label>
+            @if (!Entry.IsFolder)
+            {
+                <label class="toggle-row">
+                    <input type="checkbox" @bind="_readOnly" />
+                    <span>Read-only <span class="field-hint">Games can't save changes to the amiibo</span></span>
+                </label>
+            }
+            <label class="toggle-row">
+                <input type="checkbox" @bind="_system" />
+                <span>System <span class="field-hint">Marked as a system file</span></span>
+            </label>
+
+            @if (!Entry.IsFolder)
+            {
+                <label class="properties-field">
+                    <span>Amiibo ID</span>
+                    <input class="dialog-input monospace" @bind="_amiiboId" @bind:event="oninput" maxlength="16" placeholder="None" spellcheck="false" autocomplete="off" />
+                    <span class="field-hint @(AmiiboIdProblem != null ? "error" : "")">@(AmiiboIdProblem ?? FigureName ?? "Names the amiibo on the device without reading it")</span>
+                </label>
+            }
+        </div>
+
+        <div class="dialog-buttons">
+            <button type="button" class="dialog-button" @onclick="Cancel">Cancel</button>
+            <button type="submit" class="dialog-button primary" disabled="@(!CanSave)">Save</button>
+        </div>
+    </form>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public PixlEntry Entry { get; set; } = default!;
+
+    /// <summary>
+    /// Saves the changes: the new name (null if unchanged) and the new meta (null if unchanged).
+    /// </summary>
+    [Parameter] public EventCallback<(string? Name, PixlFileMeta? Meta)> OnSave { get; set; }
+
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private string _name = string.Empty;
+    private string _notes = string.Empty;
+    private bool _hidden;
+    private bool _readOnly;
+    private bool _system;
+    private string _amiiboId = string.Empty;
+    private IJSObjectReference? _module;
+
+    protected override void OnInitialized()
+    {
+        _name = Entry.Name;
+        _notes = Entry.Meta.Notes ?? string.Empty;
+        _hidden = Entry.Meta.Hidden;
+        _readOnly = Entry.Meta.ReadOnly;
+        _system = Entry.Meta.System;
+        _amiiboId = Entry.Meta.AmiiboId ?? string.Empty;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // The page behind is inert while this is open, as with the other dialogs.
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/AmiiTag.Core/js/modal.js");
+            await _module.InvokeVoidAsync("setBlocked", true);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or TaskCanceledException)
+        {
+        }
+    }
+
+    private string Folder => PixlPath.Parent(Entry.Path) ?? Entry.Path;
+
+    private string? NameProblem => _name.Trim() == Entry.Name ? null : PixlPath.ValidateName(_name.Trim(), Folder);
+
+    private int NotesBytes => Encoding.UTF8.GetByteCount(_notes.Trim());
+
+    private string? AmiiboIdText => string.IsNullOrWhiteSpace(_amiiboId) ? null : _amiiboId.Trim().ToLowerInvariant();
+
+    private string? AmiiboIdProblem => AmiiboIdText is { } id && (id.Length != 16 || !id.All(Uri.IsHexDigit))
+        ? "16 hexadecimal digits, or empty for none"
+        : null;
+
+    private string? FigureName => AmiiboIdText is { Length: 16 } id && Lookup.GetFigure(id) is { } figure ? figure.Name : null;
+
+    private PixlFileMeta NewMeta => Entry.Meta with
+    {
+        Notes = _notes.Trim().Length == 0 ? null : _notes.Trim(),
+        Hidden = _hidden,
+        ReadOnly = !Entry.IsFolder && _readOnly,
+        System = _system,
+        AmiiboId = Entry.IsFolder ? Entry.Meta.AmiiboId : AmiiboIdText,
+    };
+
+    private bool CanSave => NameProblem == null && NotesBytes <= PixlFileMeta.MaxNotesBytes && AmiiboIdProblem == null;
+
+    private async Task Save()
+    {
+        if (!CanSave)
+        {
+            return;
+        }
+
+        var name = _name.Trim();
+        var meta = NewMeta;
+        await OnSave.InvokeAsync((name == Entry.Name ? null : name, meta == Entry.Meta ? null : meta));
+    }
+
+    private Task Cancel() => OnCancel.InvokeAsync();
+
+    private Task OnKeyDown(KeyboardEventArgs e) => e.Key == "Escape" ? Cancel() : Task.CompletedTask;
+
+    private static string FormatSize(long bytes) => bytes switch
+    {
+        >= 1024 * 1024 => $"{bytes / (1024.0 * 1024.0):0.#} MB",
+        >= 1024 => $"{bytes / 1024.0:0.#} KB",
+        _ => $"{bytes} B",
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_module == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _module.InvokeVoidAsync("setBlocked", false);
+            await _module.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+}
