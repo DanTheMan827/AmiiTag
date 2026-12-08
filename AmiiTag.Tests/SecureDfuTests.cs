@@ -271,6 +271,46 @@ public class SecureDfuTests
     }
 
     [Fact]
+    public void PixlMirror_AddsCopiesThatMatchGitHubs()
+    {
+        var releases = FirmwareCatalog.ParsePixlReleases(Encoding.UTF8.GetBytes(PixlReleases), FirmwareProduct.PixlOled);
+        const string manifest = """
+            { "repository": "solosky/pixl.js", "releases": [
+                { "tag_name": "2.16.0", "assets": [
+                    { "name": "2.16.0_OLED.zip", "path": "2.16.0/2.16.0_OLED.zip", "size": 1159923, "sha256": "C0DE" } ] },
+                { "tag_name": "2.9.1", "assets": [
+                    { "name": "OLED_2.9.1.zip", "path": "../elsewhere/OLED_2.9.1.zip", "size": 1, "sha256": "aa" } ] } ] }
+            """;
+
+        var mirrored = FirmwareCatalog.ApplyMirror(releases, Encoding.UTF8.GetBytes(manifest),
+            new Uri("https://example.github.io/AmiiTag/firmware/solosky/pixl.js/manifest.json"));
+
+        Assert.Equal("https://example.github.io/AmiiTag/firmware/solosky/pixl.js/2.16.0/2.16.0_OLED.zip", mirrored[0].MirrorUrl?.AbsoluteUri);
+        Assert.Equal("C0DE", mirrored[0].MirrorSha256);
+        // A path outside the mirror's folder isn't used.
+        Assert.Null(mirrored[1].MirrorUrl);
+    }
+
+    [Fact]
+    public void PixlMirror_LeavesOutStaleCopies()
+    {
+        var releases = FirmwareCatalog.ParsePixlReleases(Encoding.UTF8.GetBytes(PixlReleases), FirmwareProduct.PixlLcd);
+        const string manifest = """
+            { "releases": [
+                { "tag_name": "2.16.0", "assets": [ { "name": "2.16.0_LCD.zip", "path": "2.16.0/2.16.0_LCD.zip", "size": 1168359, "sha256": "0ld" } ] },
+                { "tag_name": "2.9.1", "assets": [ { "name": "LCD_2.9.1.zip", "path": "2.9.1/LCD_2.9.1.zip", "sha256": "ab" } ] } ] }
+            """;
+
+        var mirrored = FirmwareCatalog.ApplyMirror(releases, Encoding.UTF8.GetBytes(manifest),
+            new Uri("https://example.github.io/AmiiTag/firmware/solosky/pixl.js/manifest.json"));
+
+        // GitHub's digest for 2.16.0 is b9bc; 2.9.1 has none, so the mirror's hash is used.
+        Assert.Null(mirrored[0].MirrorUrl);
+        Assert.NotNull(mirrored[1].MirrorUrl);
+        Assert.Equal("ab", mirrored[1].MirrorSha256);
+    }
+
+    [Fact]
     public async Task PixlReleasesCanComeFromAFeed()
     {
         string? requested = null;
@@ -278,7 +318,7 @@ public class SecureDfuTests
         {
             requested = url;
             return Task.FromResult(Encoding.UTF8.GetBytes(PixlReleases));
-        });
+        }, pixlMirrorManifestUrl: null);
 
         var releases = await catalog.GetReleasesAsync(FirmwareProduct.PixlLcd);
 

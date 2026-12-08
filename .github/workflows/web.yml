@@ -7,6 +7,11 @@
 # follows the releases. GitHub has no event for adding or removing a release's files, so after changing only those, run
 # this workflow by hand on the default branch.
 #
+# It also mirrors the Pixl.js firmware (every file of every solosky/pixl.js release) to firmware/solosky/pixl.js/<tag>/,
+# with manifest.json beside the tag folders: GitHub's release downloads have no CORS header, so the web app can only
+# download that firmware from here. The files are kept in the Actions cache and only downloaded when new or changed. A
+# daily scheduled run keeps the mirror and latest-release.json current between pushes and releases.
+#
 # Setup: Settings > Pages > Source: GitHub Actions. To deploy from a branch other than the default one, also allow it
 # under Settings > Environments > github-pages > Deployment branches and tags. Release events run for the release's tag,
 # so add a tag rule there too (v*), or those deployments are refused.
@@ -16,6 +21,8 @@ on:
   push:
   pull_request:
   release:
+  schedule:
+    - cron: '41 10 * * *'
   workflow_dispatch:
     inputs:
       deploy:
@@ -31,8 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        # A release change only needs the site rebuilt.
-        configuration: ${{ fromJSON(github.event_name == 'release' && '["Release"]' || '["Release", "Debug"]') }}
+        # A release change or the scheduled run only needs the site rebuilt.
+        configuration: ${{ fromJSON((github.event_name == 'release' || github.event_name == 'schedule') && '["Release"]' || '["Release", "Debug"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,6 +67,49 @@ jobs:
             echo "::notice::There's no published release yet, so the site has no latest-release.json."
           fi
 
+      # The cache key is a hash of every file's id, update time, size and digest: an exact hit means nothing changed.
+      # Otherwise the newest cache is restored and only new or changed files are downloaded.
+      - name: Pixl.js releases
+        id: pixl
+        if: matrix.configuration == 'Release' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          list="$RUNNER_TEMP/pixl-releases.json"
+          if gh api --paginate "repos/solosky/pixl.js/releases?per_page=100" | jq -s 'add // []' > "$list"; then
+            hash=$(jq -c '[.[] | select(.draft | not) | .assets[] | [.id, .updated_at, .size, .digest]]' "$list" | sha256sum | cut -c1-16)
+            echo "key=firmware-solosky-pixl.js-$hash" >> "$GITHUB_OUTPUT"
+          else
+            rm -f "$list"
+            echo "::warning::The Pixl.js releases couldn't be listed, so the cached firmware is published as it is."
+            echo "key=firmware-solosky-pixl.js-unlisted-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+            echo "unlisted=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore the cached Pixl.js firmware
+        id: pixl-cache
+        if: steps.pixl.outcome == 'success'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/firmware-cache/solosky/pixl.js
+          key: ${{ steps.pixl.outputs.key }}
+          restore-keys: firmware-solosky-pixl.js-
+
+      - name: Mirror the Pixl.js firmware
+        if: steps.pixl.outcome == 'success'
+        shell: pwsh
+        run: >-
+          ./scripts/mirror-releases.ps1 -Repo solosky/pixl.js -ReleasesJson "$env:RUNNER_TEMP/pixl-releases.json"
+          -CacheDir "$env:RUNNER_TEMP/firmware-cache/solosky/pixl.js" -OutputDir artifacts/web/Release
+
+      - name: Cache the Pixl.js firmware
+        if: steps.pixl.outcome == 'success' && steps.pixl-cache.outputs.cache-hit != 'true' && steps.pixl.outputs.unlisted != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/firmware-cache/solosky/pixl.js
+          key: ${{ steps.pixl.outputs.key }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: AmiiTag-web-${{ matrix.configuration }}
@@ -76,7 +126,7 @@ jobs:
     needs: build
     if: >-
       (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
-      github.event_name == 'release' ||
+      github.event_name == 'release' || github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.deploy)
     runs-on: ubuntu-latest
     permissions:

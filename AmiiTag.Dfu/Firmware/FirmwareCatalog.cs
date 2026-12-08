@@ -15,6 +15,22 @@ namespace AmiiTag.Dfu.Firmware;
 public sealed record FirmwareRelease(FirmwareProduct Product, string Version, Uri DownloadUrl, string? Sha256, Uri? NotesUrl = null, DateTimeOffset? Published = null)
 {
     public long? Size { get; init; }
+
+    /// <summary>
+    /// The release file's name on GitHub ("2.16.0_OLED.zip"), to find it in the mirror.
+    /// </summary>
+    public string? AssetName { get; init; }
+
+    /// <summary>
+    /// The copy on AmiiTag's site (see <see cref="FirmwareCatalog.PixlMirrorManifestUrl"/>), tried first; the only
+    /// one a browser can download.
+    /// </summary>
+    public Uri? MirrorUrl { get; init; }
+
+    /// <summary>
+    /// The mirror's SHA-256 of the file, checked when GitHub publishes none.
+    /// </summary>
+    public string? MirrorSha256 { get; init; }
 }
 
 /// <summary>
@@ -26,22 +42,40 @@ public sealed record FlashiiboProRelease(string Version, FirmwareRelease Standar
 /// Lists and downloads firmware: Flashiibo's firmware-config.json (served with CORS for any origin) and the Pixl.js
 /// GitHub releases (whose downloads aren't, so they can't be fetched from a browser).
 /// </summary>
+/// <remarks>
+/// The Pixl.js releases are always listed from GitHub. AmiiTag's site mirrors their files (refreshed daily by the web
+/// workflow) with a manifest saying which it has: a release found there is downloaded from there first, which is what
+/// lets a browser download it at all; the apps fall back to GitHub.
+/// </remarks>
 public sealed class FirmwareCatalog
 {
     public const string FlashiiboConfigUrl = "https://www.flashiibo.com/downloads/firmware-config.json";
 
     public const string PixlReleasesUrl = "https://api.github.com/repos/solosky/pixl.js/releases";
 
+    /// <summary>
+    /// The mirror of the Pixl.js release files on AmiiTag's site (served by GitHub Pages, with CORS for any origin).
+    /// </summary>
+    public const string PixlMirrorManifestUrl = "https://dantheman827.github.io/AmiiTag/firmware/solosky/pixl.js/manifest.json";
+
+    /// <summary>
+    /// How long to wait for the mirror's manifest before going on without it.
+    /// </summary>
+    private static readonly TimeSpan MirrorTimeout = TimeSpan.FromSeconds(10);
+
     private readonly HttpClient _http;
     private readonly Func<string, CancellationToken, Task<byte[]>>? _gitHubReleases;
+    private readonly string? _pixlMirror;
 
     /// <param name="http">For everything that can be fetched directly.</param>
     /// <param name="gitHubReleases">Reads a GitHub releases API URL (through a cache, or as JSONP where it can't be
     /// fetched directly); null to fetch it with <paramref name="http"/> every time.</param>
-    public FirmwareCatalog(HttpClient http, Func<string, CancellationToken, Task<byte[]>>? gitHubReleases = null)
+    /// <param name="pixlMirrorManifestUrl">The Pixl.js mirror's manifest; null not to use a mirror.</param>
+    public FirmwareCatalog(HttpClient http, Func<string, CancellationToken, Task<byte[]>>? gitHubReleases = null, string? pixlMirrorManifestUrl = PixlMirrorManifestUrl)
     {
         _http = http;
         _gitHubReleases = gitHubReleases;
+        _pixlMirror = pixlMirrorManifestUrl;
     }
 
     /// <summary>
@@ -52,13 +86,14 @@ public sealed class FirmwareCatalog
         !(OperatingSystem.IsBrowser() && FirmwareProducts.IsPixl(product) && _gitHubReleases == null);
 
     /// <summary>
-    /// False where this product's firmware can't be downloaded: the Pixl.js in a browser.
+    /// False where this release can't be downloaded: a Pixl.js release in a browser that the mirror doesn't have.
     /// </summary>
-    public static bool CanDownload(FirmwareProduct product) => !(OperatingSystem.IsBrowser() && FirmwareProducts.IsPixl(product));
+    public static bool CanDownload(FirmwareRelease release) =>
+        !(OperatingSystem.IsBrowser() && FirmwareProducts.IsPixl(release.Product)) || release.MirrorUrl != null;
 
     /// <summary>
-    /// The releases, newest first. (In a browser the Pixl.js ones can be listed, through the API's JSONP, but not
-    /// downloaded: see <see cref="CanDownload"/>.)
+    /// The releases, newest first. (In a browser the Pixl.js ones are listed through the API's JSONP; only those in
+    /// the mirror can be downloaded: see <see cref="CanDownload"/>.)
     /// </summary>
     public async Task<IReadOnlyList<FirmwareRelease>> GetReleasesAsync(FirmwareProduct product, CancellationToken cancellationToken = default)
     {
@@ -67,18 +102,94 @@ public sealed class FirmwareCatalog
             throw new NotSupportedException("Pixl.js releases can't be listed in this browser. See them on GitHub instead.");
         }
 
-        if (FirmwareProducts.IsPixl(product) && _gitHubReleases != null)
-        {
-            return ParsePixlReleases(await _gitHubReleases(PixlReleasesUrl, cancellationToken), product);
-        }
-
         if (FirmwareProducts.IsPixl(product))
         {
-            return ParsePixlReleases(await FetchGitHubReleasesAsync(_http, PixlReleasesUrl, cancellationToken), product);
+            var json = _gitHubReleases != null
+                ? await _gitHubReleases(PixlReleasesUrl, cancellationToken)
+                : await FetchGitHubReleasesAsync(_http, PixlReleasesUrl, cancellationToken);
+            return await WithPixlMirrorAsync(ParsePixlReleases(json, product), cancellationToken);
         }
 
-        var json = await _http.GetByteArrayAsync(FlashiiboConfigUrl, cancellationToken);
-        return ParseFlashiiboConfig(json, product);
+        var config = await _http.GetByteArrayAsync(FlashiiboConfigUrl, cancellationToken);
+        return ParseFlashiiboConfig(config, product);
+    }
+
+    /// <summary>
+    /// The releases with their mirror copies; as they are if the mirror's manifest can't be read.
+    /// </summary>
+    private async Task<IReadOnlyList<FirmwareRelease>> WithPixlMirrorAsync(IReadOnlyList<FirmwareRelease> releases, CancellationToken cancellationToken)
+    {
+        if (_pixlMirror == null)
+        {
+            return releases;
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(MirrorTimeout);
+            var manifest = await _http.GetByteArrayAsync(_pixlMirror, timeout.Token);
+            return ApplyMirror(releases, manifest, new Uri(_pixlMirror));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            System.Diagnostics.Debug.WriteLine($"Firmware: the mirror's manifest couldn't be read: {ex.Message}");
+            return releases;
+        }
+    }
+
+    /// <summary>
+    /// Adds each release's mirror copy from the mirror's manifest.json: its releases by tag_name, each with assets
+    /// (name, path relative to the manifest, size, sha256). A copy whose size or SHA-256 disagrees with GitHub's is
+    /// stale and left out, as is a path outside the manifest's folder.
+    /// </summary>
+    public static IReadOnlyList<FirmwareRelease> ApplyMirror(IReadOnlyList<FirmwareRelease> releases, ReadOnlySpan<byte> manifest, Uri manifestUrl)
+    {
+        var copies = new Dictionary<(string Tag, string Name), (Uri Url, string? Sha256, long? Size)>();
+        using (var document = JsonDocument.Parse(manifest.ToArray()))
+        {
+            if (!document.RootElement.TryGetProperty("releases", out var list) || list.ValueKind != JsonValueKind.Array)
+            {
+                return releases;
+            }
+
+            var folder = new Uri(manifestUrl, ".");
+            foreach (var release in list.EnumerateArray())
+            {
+                var tag = GetString(release, "tag_name");
+                if (tag == null || !release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                foreach (var asset in assets.EnumerateArray())
+                {
+                    var name = GetString(asset, "name");
+                    var path = GetString(asset, "path");
+                    if (name == null || path == null || !Uri.TryCreate(folder, path, out var url) ||
+                        !url.AbsoluteUri.StartsWith(folder.AbsoluteUri, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    long? size = asset.TryGetProperty("size", out var bytes) && bytes.TryGetInt64(out var value) ? value : null;
+                    copies.TryAdd((tag.ToUpperInvariant(), name.ToUpperInvariant()), (url, GetString(asset, "sha256"), size));
+                }
+            }
+        }
+
+        return releases.Select(release =>
+        {
+            if (release.AssetName == null ||
+                !copies.TryGetValue((release.Version.ToUpperInvariant(), release.AssetName.ToUpperInvariant()), out var copy) ||
+                (release.Size is { } size && copy.Size is { } copySize && size != copySize) ||
+                (release.Sha256 != null && copy.Sha256 != null && !release.Sha256.Equals(copy.Sha256, StringComparison.OrdinalIgnoreCase)))
+            {
+                return release;
+            }
+
+            return release with { MirrorUrl = copy.Url, MirrorSha256 = copy.Sha256 };
+        }).ToList();
     }
 
     /// <summary>
@@ -120,14 +231,32 @@ public sealed class FirmwareCatalog
     }
 
     /// <summary>
-    /// Downloads a release, checks its hash where one is published and reads the DFU package from it.
+    /// Downloads a release (from the mirror first when it has it; outside a browser, from GitHub if that fails), checks
+    /// its hash where one is published and reads the DFU package from it.
     /// </summary>
     /// <param name="progress">Bytes downloaded (the total when the server reports it).</param>
     public async Task<SecureDfuPackage> DownloadAsync(FirmwareRelease release, IProgress<TransferProgress>? progress = null, CancellationToken cancellationToken = default)
     {
-        using var response = await _http.GetAsync(release.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (release.MirrorUrl is { } mirror)
+        {
+            try
+            {
+                return await DownloadAsync(mirror, release.Sha256 ?? release.MirrorSha256, release.Size, progress, cancellationToken);
+            }
+            catch (Exception ex) when (!OperatingSystem.IsBrowser() && ex is HttpRequestException or InvalidDataException)
+            {
+                System.Diagnostics.Debug.WriteLine($"Firmware: the mirror's copy of {release.Version} failed ({ex.Message}); downloading it from GitHub");
+            }
+        }
+
+        return await DownloadAsync(release.DownloadUrl, release.Sha256, release.Size, progress, cancellationToken);
+    }
+
+    private async Task<SecureDfuPackage> DownloadAsync(Uri url, string? sha256, long? size, IProgress<TransferProgress>? progress, CancellationToken cancellationToken)
+    {
+        using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
-        var total = response.Content.Headers.ContentLength ?? release.Size ?? 0;
+        var total = response.Content.Headers.ContentLength ?? size ?? 0;
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var buffer = total > 0 ? new MemoryStream((int)Math.Min(total, int.MaxValue)) : new MemoryStream();
@@ -140,7 +269,7 @@ public sealed class FirmwareCatalog
         }
 
         var data = buffer.ToArray();
-        VerifyHash(data, release.Sha256);
+        VerifyHash(data, sha256);
         return SecureDfuPackage.Load(data);
     }
 
@@ -250,6 +379,7 @@ public sealed class FirmwareCatalog
                 releases.Add(new FirmwareRelease(product, version, uri, sha256, page, published)
                 {
                     Size = asset.TryGetProperty("size", out var size) && size.TryGetInt64(out var bytes) ? bytes : null,
+                    AssetName = name,
                 });
                 break;
             }

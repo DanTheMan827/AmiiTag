@@ -109,12 +109,19 @@ public sealed class FirmwareUpdateService
         }
 
         string? latest;
+        FirmwareRelease? release = null;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            latest = FirmwareProducts.IsFlashiiboPro(kind)
-                ? (await _catalog.GetFlashiiboProReleasesAsync(timeout.Token)).FirstOrDefault()?.Version
-                : (await _catalog.GetReleasesAsync(kind, timeout.Token)).FirstOrDefault()?.Version;
+            if (FirmwareProducts.IsFlashiiboPro(kind))
+            {
+                latest = (await _catalog.GetFlashiiboProReleasesAsync(timeout.Token)).FirstOrDefault()?.Version;
+            }
+            else
+            {
+                release = (await _catalog.GetReleasesAsync(kind, timeout.Token)).FirstOrDefault();
+                latest = release?.Version;
+            }
         }
         catch (Exception ex)
         {
@@ -130,7 +137,9 @@ public sealed class FirmwareUpdateService
         }
 
         Debug.WriteLine($"Firmware: {device.Name} has {installed}, {latest} is available");
-        if (FirmwareProducts.IsPixl(kind) && !FirmwareCatalog.CanDownload(kind))
+        // A browser can only download Pixl.js firmware from AmiiTag's mirror, so a release the mirror doesn't have yet
+        // is announced with a link instead of offered as an update.
+        if (release != null && !FirmwareCatalog.CanDownload(release))
         {
             _declined.Add(key);
             if (await _dialogs.ConfirmAsync(
@@ -347,7 +356,7 @@ public sealed class FirmwareUpdateService
             product = products[choice];
         }
 
-        if (!FirmwareCatalog.CanDownload(product))
+        if (!_catalog.CanListReleases(product))
         {
             return await DownloadByHandAsync(product);
         }
@@ -386,7 +395,9 @@ public sealed class FirmwareUpdateService
             return null;
         }
 
-        var picked = await ChooseVersionAsync(releases.Select(r => r.Version).ToList(), installed, _ => null, version);
+        // In a browser, only the Pixl.js releases AmiiTag's mirror has can be downloaded.
+        var picked = await ChooseVersionAsync(releases.Select(r => r.Version).ToList(), installed,
+            i => FirmwareCatalog.CanDownload(releases[i]) ? null : "download by hand", version);
         if (picked == null)
         {
             return null;
@@ -398,6 +409,10 @@ public sealed class FirmwareUpdateService
         }
 
         var release = releases[picked.Value];
+        if (!FirmwareCatalog.CanDownload(release))
+        {
+            return await DownloadByHandAsync(product, release.Version);
+        }
         var package = await DownloadAsync($"Downloading {release.Version}", product, (progress, ct) => _catalog.DownloadAsync(release, progress, ct));
         return package == null ? null : new Selection(package, null, product, release.Version);
     }
@@ -523,15 +538,17 @@ public sealed class FirmwareUpdateService
         });
 
     /// <summary>
-    /// The Pixl.js in a browser: GitHub's downloads can't be fetched from a web page, so the user downloads the release.
+    /// The Pixl.js in a browser, for a release AmiiTag's mirror doesn't have (or when the releases can't be listed):
+    /// GitHub's downloads can't be fetched from a web page, so the user downloads the release.
     /// </summary>
-    private async Task<Selection?> DownloadByHandAsync(FirmwareProduct product)
+    private async Task<Selection?> DownloadByHandAsync(FirmwareProduct product, string? version = null)
     {
         var screen = product == FirmwareProduct.PixlLcd ? "LCD" : "OLED";
+        var release = version != null ? $"release {version}" : "a release";
         while (true)
         {
             var choice = await _dialogs.ChooseAsync(
-                $"Download the {screen} zip of a release, then choose it",
+                $"Download the {screen} zip of {release}, then choose it",
                 ["Choose the downloaded zip...", "Open the Pixl.js releases"]);
             switch (choice)
             {
