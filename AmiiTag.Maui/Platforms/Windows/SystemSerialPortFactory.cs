@@ -105,17 +105,39 @@ public sealed class SystemSerialPortFactory : ISerialPortFactory
     /// <summary>
     /// Reads on a background loop so cancellation never leaves an orphaned read on the port.
     /// </summary>
+    /// <remarks>
+    /// The loop never leaves a read waiting on the port: it waits for the port's data-received event (or a short poll)
+    /// and reads only the bytes already there. Some USB serial drivers keep cancelling a waiting overlapped read
+    /// (ERROR_OPERATION_ABORTED), even with nothing else going on, which ended the old read loop and flooded the debug
+    /// output with exceptions.
+    /// </remarks>
     private sealed class SystemSerialPortStream : ISerialPortStream
     {
+        /// <summary>
+        /// How often the port is checked for bytes when no data-received event comes (it isn't promised for every byte).
+        /// </summary>
+        private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(20);
+
         private readonly SerialPort _port;
         private readonly Channel<byte[]> _received = Channel.CreateUnbounded<byte[]>();
+        private readonly SemaphoreSlim _dataReady = new(0, int.MaxValue);
         private byte[]? _pending;
         private int _pendingOffset;
+        private volatile bool _disposed;
 
         public SystemSerialPortStream(SerialPort port)
         {
             _port = port;
+            _port.DataReceived += OnDataReceived;
             _ = Task.Run(PumpAsync);
+        }
+
+        private void OnDataReceived(object? sender, SerialDataReceivedEventArgs e)
+        {
+            if (!_disposed)
+            {
+                _dataReady.Release();
+            }
         }
 
         private async Task PumpAsync()
@@ -123,15 +145,21 @@ public sealed class SystemSerialPortFactory : ISerialPortFactory
             var buffer = new byte[256];
             try
             {
-                while (_port.IsOpen)
+                while (!_disposed && _port.IsOpen)
                 {
-                    var read = await _port.BaseStream.ReadAsync(buffer);
-                    if (read <= 0)
+                    await _dataReady.WaitAsync(PollInterval);
+                    int available;
+                    while (!_disposed && (available = _port.BytesToRead) > 0)
                     {
-                        break;
-                    }
+                        // Only what's already there, so this returns at once.
+                        var read = _port.Read(buffer, 0, Math.Min(available, buffer.Length));
+                        if (read <= 0)
+                        {
+                            break;
+                        }
 
-                    _received.Writer.TryWrite(buffer.AsSpan(0, read).ToArray());
+                        _received.Writer.TryWrite(buffer.AsSpan(0, read).ToArray());
+                    }
                 }
             }
             catch
@@ -144,11 +172,10 @@ public sealed class SystemSerialPortFactory : ISerialPortFactory
             }
         }
 
-        public async Task WriteAsync(byte[] data, CancellationToken cancellationToken = default)
-        {
+        // No flush after writing: the bytes are already with the driver once the write completes, and some USB serial
+        // drivers handle a flush by cancelling I/O on the port.
+        public async Task WriteAsync(byte[] data, CancellationToken cancellationToken = default) =>
             await _port.BaseStream.WriteAsync(data, cancellationToken);
-            await _port.BaseStream.FlushAsync(cancellationToken);
-        }
 
         public async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken = default)
         {
@@ -179,6 +206,8 @@ public sealed class SystemSerialPortFactory : ISerialPortFactory
 
         public ValueTask DisposeAsync()
         {
+            _disposed = true;
+            _port.DataReceived -= OnDataReceived;
             try
             {
                 _port.Close();
