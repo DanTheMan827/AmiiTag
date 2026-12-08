@@ -1,5 +1,6 @@
 using System.Text;
 using AmiiTag.Core.Services;
+using Xunit;
 
 namespace AmiiTag.Core.Tests;
 

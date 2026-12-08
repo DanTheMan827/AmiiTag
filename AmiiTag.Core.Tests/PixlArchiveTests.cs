@@ -51,8 +51,11 @@ public class PixlArchiveTests
             var entry = archive.CreateEntry("folder/b.bin");
             entry.ExternalAttributes = (entry.ExternalAttributes & unchecked((int)0xFFFFFF00)) | 0x06;
             entry.Comment = "From elsewhere";
-            using var stream = entry.Open();
-            stream.Write([9]);
+            using (var stream = entry.Open())
+            {
+                stream.Write([9]);
+            }
+
             archive.CreateEntry("__MACOSX/folder/._b.bin");
             archive.CreateEntry("folder/.DS_Store");
         }
