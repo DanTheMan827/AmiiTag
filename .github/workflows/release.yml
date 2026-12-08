@@ -4,6 +4,9 @@
 #   - the unsigned iOS .ipa
 #   - the Mac app, zipped
 #
+# The builds are the platform workflows (android.yml, windows.yml, apple.yml) called as reusable workflows, with
+# skip-debug set so only Release is built, and the release tag as the version.
+#
 # GitHub doesn't start workflows when a draft release is created, so this runs in either of two ways:
 #   - push a version tag (git tag v1.2.0 && git push origin v1.2.0): a draft release for it is created with the files;
 #   - run it by hand (Actions > Release > Run workflow) with the tag of a draft you already made: the files are added
@@ -31,111 +34,35 @@ env:
 
 jobs:
   android:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: global.json
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: microsoft
-          java-version: '21'
-
-      - name: Build
-        shell: pwsh
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./scripts/build-android.ps1 -Configuration Release -BuildNumber ${{ github.run_number }} -Version "$env:RELEASE_TAG" -InstallWorkloads -InstallAndroidDependencies
-
-      - name: Name for the release
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path release -Force | Out-Null
-          Copy-Item artifacts/android/AmiiTag-android-Release.apk "release/AmiiTag-$env:RELEASE_TAG-android.apk"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-android
-          path: release/*
-          if-no-files-found: error
+    uses: ./.github/workflows/android.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    secrets: inherit
+    with:
+      skip-debug: true
+      version: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
   windows:
-    runs-on: windows-latest
-    strategy:
-      fail-fast: true
-      matrix:
-        runtime: [win-x64, win-arm64]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: global.json
-
-      - name: Build
-        shell: pwsh
-        run: ./scripts/build-windows.ps1 -Configuration Release -Runtime ${{ matrix.runtime }} -BuildNumber ${{ github.run_number }} -Version "$env:RELEASE_TAG" -InstallWorkloads
-
-      - name: Name for the release
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path release -Force | Out-Null
-          $arch = '${{ matrix.runtime }}'.Replace('win-', '')
-          Copy-Item artifacts/windows/AmiiTag-windows-${{ matrix.runtime }}-Release.exe "release/AmiiTag-$env:RELEASE_TAG-windows-$arch.exe"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows-${{ matrix.runtime }}
-          path: release/*
-          if-no-files-found: error
+    uses: ./.github/workflows/windows.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      skip-debug: true
+      version: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
   apple:
-    runs-on: xcode-27
-    strategy:
-      fail-fast: true
-      matrix:
-        platform: [mac, ios]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: global.json
-
-      - name: Build
-        shell: pwsh
-        # The same workload pin as apple.yml (the .NET for iOS / Mac Catalyst release for the image's Xcode).
-        env:
-          DOTNET_WORKLOAD_SET: 10.0.402.1
-        run: ./scripts/build-${{ matrix.platform }}.ps1 -Configuration Release -BuildNumber ${{ github.run_number }} -Version "$env:RELEASE_TAG" -InstallWorkloads
-
-      - name: Name for the release
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path release -Force | Out-Null
-          if ('${{ matrix.platform }}' -eq 'mac') {
-            Copy-Item artifacts/mac/AmiiTag-mac-Release.zip "release/AmiiTag-$env:RELEASE_TAG-mac.zip"
-          } else {
-            Copy-Item artifacts/ios/AmiiTag-ios-Release-unsigned.ipa "release/AmiiTag-$env:RELEASE_TAG-ios-unsigned.ipa"
-          }
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.platform }}
-          path: release/*
-          if-no-files-found: error
+    uses: ./.github/workflows/apple.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      skip-debug: true
+      version: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
   release:
     needs: [android, windows, apple]
@@ -147,9 +74,23 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
-          path: release
-          merge-multiple: true
+          pattern: AmiiTag-*-Release
+          path: builds
+
+      - name: Name for the release
+        run: |
+          mkdir -p release
+          take() {
+            src=$(find builds -type f -name "$1" | head -n 1)
+            if [ -z "$src" ]; then echo "::error::$1 wasn't built"; exit 1; fi
+            cp "$src" "release/$2"
+          }
+          take AmiiTag-android-Release.apk            AmiiTag-android.apk
+          take AmiiTag-windows-win-x64-Release.exe    AmiiTag-windows-x64.exe
+          take AmiiTag-windows-win-arm64-Release.exe  AmiiTag-windows-arm64.exe
+          take AmiiTag-mac-Release-unsigned.zip       AmiiTag-mac-unsigned.zip
+          take AmiiTag-ios-Release-unsigned.ipa       AmiiTag-ios-unsigned.ipa
+          ls -l release
 
       # Signed build provenance for every file (Sigstore, recorded on GitHub): anyone can check a download came from
       # this workflow and commit with `gh attestation verify <file> --repo ${{ github.repository }}`.
@@ -162,7 +103,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          ls -l release
           if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --draft --title "$RELEASE_TAG" --generate-notes --target "$GITHUB_SHA"
           fi

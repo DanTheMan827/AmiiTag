@@ -1,22 +1,39 @@
 # The Windows app as one self-contained exe, for x64 and ARM64, Debug and Release.
+# Also a reusable workflow: release.yml calls it with skip-debug (Release only) and the version from the release tag.
 name: Windows
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      skip-debug:
+        description: Build Release only (the release workflow sets this to save time)
+        type: boolean
+        default: false
+      version:
+        description: App version, e.g. a release tag like v1.2.0 (empty uses the scripts' default)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   build:
+    # id-token and attestations for the build provenance attestation (a caller's job must grant them too).
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
         runtime: [win-x64, win-arm64]
-        configuration: [Release, Debug]
+        configuration: ${{ fromJSON(inputs.skip-debug && '["Release"]' || '["Release", "Debug"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,7 +45,20 @@ jobs:
 
       - name: Build
         shell: pwsh
-        run: ./scripts/build-windows.ps1 -Configuration ${{ matrix.configuration }} -Runtime ${{ matrix.runtime }} -InstallWorkloads
+        env:
+          APP_VERSION: ${{ inputs.version }}
+        run: |
+          $version = @{}
+          if ($env:APP_VERSION) { $version.Version = $env:APP_VERSION }
+          ./scripts/build-windows.ps1 -Configuration ${{ matrix.configuration }} -Runtime ${{ matrix.runtime }} `
+            -BuildNumber ${{ github.run_number }} -InstallWorkloads @version
+
+      # Signed build provenance (Sigstore, recorded on GitHub): check a download with
+      # `gh attestation verify <file> --repo ${{ github.repository }}`. Pull requests from forks can't sign, so skip those.
+      - uses: actions/attest-build-provenance@v2
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          subject-path: artifacts/windows/AmiiTag-windows-${{ matrix.runtime }}-${{ matrix.configuration }}.exe
 
       - uses: actions/upload-artifact@v4
         with:

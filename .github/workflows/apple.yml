@@ -1,24 +1,41 @@
 # The Mac app (a zipped, ad-hoc signed .app; Release is universal) and the iOS app (an unsigned .ipa), Debug and
 # Release. Neither uses a developer certificate: the Mac app needs right click > Open the first time, and the .ipa must
 # be signed (with a profile that includes NFC Tag Reading) before it installs.
+# Also a reusable workflow: release.yml calls it with skip-debug (Release only) and the version from the release tag.
 name: Apple
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      skip-debug:
+        description: Build Release only (the release workflow sets this to save time)
+        type: boolean
+        default: false
+      version:
+        description: App version, e.g. a release tag like v1.2.0 (empty uses the scripts' default)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   build:
+    # id-token and attestations for the build provenance attestation (a caller's job must grant them too).
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: xcode-27
     strategy:
       fail-fast: false
       matrix:
         platform: [mac, ios]
-        configuration: [Release, Debug]
+        configuration: ${{ fromJSON(inputs.skip-debug && '["Release"]' || '["Release", "Debug"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,12 +52,24 @@ jobs:
         # https://github.com/dotnet/macios/releases lists each release's workload set and the Xcode it needs.
         env:
           DOTNET_WORKLOAD_SET: 10.0.402.1
-        run: ./scripts/build-${{ matrix.platform }}.ps1 -Configuration ${{ matrix.configuration }} -BuildNumber ${{ github.run_number }} -InstallWorkloads
+          APP_VERSION: ${{ inputs.version }}
+        run: |
+          $version = @{}
+          if ($env:APP_VERSION) { $version.Version = $env:APP_VERSION }
+          ./scripts/build-${{ matrix.platform }}.ps1 -Configuration ${{ matrix.configuration }} -BuildNumber ${{ github.run_number }} `
+            -InstallWorkloads @version
+
+      # Signed build provenance (Sigstore, recorded on GitHub): check a download with
+      # `gh attestation verify <file> --repo ${{ github.repository }}`. Pull requests from forks can't sign, so skip those.
+      - uses: actions/attest-build-provenance@v2
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          subject-path: ${{ matrix.platform == 'mac' && format('artifacts/mac/AmiiTag-mac-{0}.zip', matrix.configuration) || format('artifacts/ios/AmiiTag-ios-{0}-unsigned.ipa', matrix.configuration) }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: AmiiTag-${{ matrix.platform }}-${{ matrix.configuration }}
           path: |
-            artifacts/mac/AmiiTag-mac-${{ matrix.configuration }}.zip
+            artifacts/mac/AmiiTag-mac-${{ matrix.configuration }}-unsigned.zip
             artifacts/ios/AmiiTag-ios-${{ matrix.configuration }}-unsigned.ipa
           if-no-files-found: error

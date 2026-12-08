@@ -6,23 +6,41 @@
 #   ANDROID_KEY_PASSWORD       the key's password (optional when it's the keystore's)
 #
 # Otherwise with a debug keystore generated for the run, so those APKs don't install over each other's runs.
+# Also a reusable workflow: release.yml calls it with skip-debug (Release only) and the version from the release tag.
+# Callers pass the keystore with `secrets: inherit`.
 name: Android
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      skip-debug:
+        description: Build Release only (the release workflow sets this to save time)
+        type: boolean
+        default: false
+      version:
+        description: App version, e.g. a release tag like v1.2.0 (empty uses the scripts' default)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   build:
+    # id-token and attestations for the build provenance attestation (a caller's job must grant them too).
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        configuration: [Release, Debug]
+        configuration: ${{ fromJSON(inputs.skip-debug && '["Release"]' || '["Release", "Debug"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,11 +62,22 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: >-
-          ./scripts/build-android.ps1 -Configuration ${{ matrix.configuration }} -BuildNumber ${{ github.run_number }}
-          -InstallWorkloads -InstallAndroidDependencies
+          APP_VERSION: ${{ inputs.version }}
+        run: |
+          $version = @{}
+          if ($env:APP_VERSION) { $version.Version = $env:APP_VERSION }
+          ./scripts/build-android.ps1 -Configuration ${{ matrix.configuration }} -BuildNumber ${{ github.run_number }} `
+            -InstallWorkloads -InstallAndroidDependencies @version
+
+      # Signed build provenance (Sigstore, recorded on GitHub): check a download with
+      # `gh attestation verify <file> --repo ${{ github.repository }}`. Pull requests from forks can't sign, so skip those.
+      - uses: actions/attest-build-provenance@v2
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          subject-path: artifacts/android/AmiiTag-android-${{ matrix.configuration }}.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: AmiiTag-android-${{ matrix.configuration }}
           path: artifacts/android/AmiiTag-android-${{ matrix.configuration }}.apk
+          if-no-files-found: error
