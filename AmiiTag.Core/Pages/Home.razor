@@ -9,6 +9,7 @@
 @inject HomeScreenState Screen
 @inject FlipperEmulationService Flipper
 @inject N2EliteService N2
+@inject AppUpdateService Updates
 @implements IDisposable
 
 @* Dropped files are recognised by their contents: keys, amiibo, lock-ons, UID/signature pairs. *@
@@ -69,6 +70,8 @@
             await Capabilities.RefreshAsync();
             await State.EnsureStartedAsync();
             UpdateMonitoring();
+            // Desktop and mobile apps: once per launch, offer a newer release if there is one.
+            _ = Updates.CheckOnStartAsync();
         }
     }
 

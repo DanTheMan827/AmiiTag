@@ -1,13 +1,21 @@
 # The WebAssembly app: built on every push and pull request; on a push to the default branch (or when run by hand,
 # from any branch) it's deployed to GitHub Pages at https://<owner>.github.io/<repository>/.
 #
+# The site also carries latest-release.json: GitHub's "latest release" API response (the newest published release;
+# never a draft or prerelease), which the desktop and mobile apps read on start to offer an update. Any change to a
+# release (published, edited, unpublished, deleted...) rebuilds the default branch's site and deploys it, so the file
+# follows the releases. GitHub has no event for adding or removing a release's files, so after changing only those, run
+# this workflow by hand on the default branch.
+#
 # Setup: Settings > Pages > Source: GitHub Actions. To deploy from a branch other than the default one, also allow it
-# under Settings > Environments > github-pages > Deployment branches.
+# under Settings > Environments > github-pages > Deployment branches and tags. Release events run for the release's tag,
+# so add a tag rule there too (v*), or those deployments are refused.
 name: Web
 
 on:
   push:
   pull_request:
+  release:
   workflow_dispatch:
     inputs:
       deploy:
@@ -23,11 +31,14 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        configuration: [Release, Debug]
+        # A release change only needs the site rebuilt.
+        configuration: ${{ fromJSON(github.event_name == 'release' && '["Release"]' || '["Release", "Debug"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          # Release events run for the release's tag; the site comes from the default branch.
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || '' }}
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -36,6 +47,18 @@ jobs:
       - name: Build
         shell: pwsh
         run: ./scripts/build-web.ps1 -Configuration ${{ matrix.configuration }} -BasePath "/${{ github.event.repository.name }}/" -Target GitHubPages
+
+      - name: Latest release manifest
+        if: matrix.configuration == 'Release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/releases/latest" > "$RUNNER_TEMP/latest-release.json"; then
+            mv "$RUNNER_TEMP/latest-release.json" artifacts/web/Release/latest-release.json
+            echo "latest-release.json: $(jq -r .tag_name artifacts/web/Release/latest-release.json)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::notice::There's no published release yet, so the site has no latest-release.json."
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -53,6 +76,7 @@ jobs:
     needs: build
     if: >-
       (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+      github.event_name == 'release' ||
       (github.event_name == 'workflow_dispatch' && inputs.deploy)
     runs-on: ubuntu-latest
     permissions:

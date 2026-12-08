@@ -15,6 +15,11 @@
         public PlatformType Platform { get; init; } = PlatformType.Unknown;
 
         /// <summary>
+        /// The app's version ("1.2.0"), for the update check; null where it isn't known (the web).
+        /// </summary>
+        public string? AppVersion { get; init; }
+
+        /// <summary>
         /// The web version running in a browser on an iPhone or iPad.
         /// </summary>
         public bool IsIosBrowser { get; init; }
