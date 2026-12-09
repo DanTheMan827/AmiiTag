@@ -14,7 +14,8 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 
 #if DEBUG
-// Debug builds keep a log of this page load; amiitag.downloadDebugLog() in the console saves it as AmiiTag.log.
+// Debug builds keep a log of this page load: Settings > About > Download Debug Log (or amiitag.downloadDebugLog() in
+// the console) saves it.
 AmiiTag.WebAssembly.Services.DebugLog.Start();
 #endif
 var builder = WebAssemblyHostBuilder.CreateDefault(args);
@@ -31,6 +32,9 @@ builder.Services.AddSingleton(sp => new AppEnvironment()
 {
     Platform = AppEnvironment.PlatformType.WebAssembly,
     Build = AmiiTag.Generated.AmiiTagBuild.Info,
+#if DEBUG
+    ReadDebugLog = AmiiTag.WebAssembly.Services.DebugLog.GetText,
+#endif
     IsIosBrowser = InvokeCheck(sp, "amiitag.isIosDevice"),
     IsMobileSafari = InvokeCheck(sp, "amiitag.isMobileSafari"),
     IsIosStandalone = InvokeCheck(sp, "amiitag.isIosStandalone"),

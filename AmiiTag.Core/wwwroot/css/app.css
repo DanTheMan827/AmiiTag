@@ -652,9 +652,9 @@ h1:focus {
     color: var(--destructive);
 }
 
-/* Settings > About: how the app was built. */
-.build-info {
-    margin-bottom: 14px;
+/* Settings > About: version, how the app was built, and the licenses. */
+.build-info dl.info-row {
+    margin: 0;
 }
 
 .build-info .link-button {
@@ -664,16 +664,31 @@ h1:focus {
     overflow-wrap: anywhere;
 }
 
-.build-info .link-button.mono {
+.build-info .link-button.commit {
     font-family: var(--mono);
-    font-size: 13.5px;
-    letter-spacing: 0.02em;
+    font-size: 14px;
 }
 
-.build-dirty {
+.build-secondary {
+    color: var(--text-secondary);
+}
+
+.build-detail {
     display: block;
+    margin-top: 2px;
     font-size: 13px;
     color: var(--text-secondary);
+}
+
+.build-detail .link-button {
+    font-size: 13px;
+}
+
+.build-info > .list-row {
+    min-height: 44px;
+    font-size: 15px;
+    color: inherit;
+    border-top: 0.5px solid var(--separator);
 }
 
 /* Grouped label/value rows. */

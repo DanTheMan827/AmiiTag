@@ -25,6 +25,11 @@
         public BuildInfo Build { get; init; } = BuildInfo.Unknown;
 
         /// <summary>
+        /// The web debug build's in-memory log of this page load, for Settings > About's download; null elsewhere.
+        /// </summary>
+        public Func<string>? ReadDebugLog { get; init; }
+
+        /// <summary>
         /// The web version running in a browser on an iPhone or iPad.
         /// </summary>
         public bool IsIosBrowser { get; init; }
