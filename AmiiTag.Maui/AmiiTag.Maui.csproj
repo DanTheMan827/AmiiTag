@@ -264,4 +264,6 @@
   <Target Name="AmiiTagEnsureStaticWebAssetsFolder" BeforeTargets="GenerateStaticWebAssetsPackFiles;GenerateStaticWebAssetsPropsFile;_GenerateStaticWebAssetsPropsFile">
     <MakeDir Directories="$(IntermediateOutputPath)staticwebassets" />
   </Target>
+
+  <Import Project="..\build\AmiiTag.BuildInfo.targets" />
 </Project>

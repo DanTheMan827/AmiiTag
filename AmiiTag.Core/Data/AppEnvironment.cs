@@ -20,6 +20,11 @@
         public string? AppVersion { get; init; }
 
         /// <summary>
+        /// How the app was built (commit, build time...), for the Settings screen.
+        /// </summary>
+        public BuildInfo Build { get; init; } = BuildInfo.Unknown;
+
+        /// <summary>
         /// The web version running in a browser on an iPhone or iPad.
         /// </summary>
         public bool IsIosBrowser { get; init; }

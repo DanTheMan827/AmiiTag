@@ -83,6 +83,7 @@ namespace AmiiTag.Maui
             builder.Services.AddSingleton(sp => new AppEnvironment()
             {
                 AppVersion = AppInfo.Current.VersionString,
+                Build = AmiiTag.Generated.AmiiTagBuild.Info,
 #if ANDROID
                 Platform = AppEnvironment.PlatformType.Android
 #elif IOS

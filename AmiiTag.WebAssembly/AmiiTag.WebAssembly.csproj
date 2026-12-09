@@ -24,4 +24,5 @@
     <ServiceWorker Include="wwwroot\service-worker.js" PublishedContent="wwwroot\service-worker.js" />
   </ItemGroup>
 
+  <Import Project="..\build\AmiiTag.BuildInfo.targets" />
 </Project>

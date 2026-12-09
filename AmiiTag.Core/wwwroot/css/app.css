@@ -652,6 +652,30 @@ h1:focus {
     color: var(--destructive);
 }
 
+/* Settings > About: how the app was built. */
+.build-info {
+    margin-bottom: 14px;
+}
+
+.build-info .link-button {
+    padding: 0;
+    font-size: inherit;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.build-info .link-button.mono {
+    font-family: var(--mono);
+    font-size: 13.5px;
+    letter-spacing: 0.02em;
+}
+
+.build-dirty {
+    display: block;
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
 /* Grouped label/value rows. */
 .info-group {
     margin: 0 0 14px;

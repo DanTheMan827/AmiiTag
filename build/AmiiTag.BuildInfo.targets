@@ -1,0 +1,116 @@
+<!--
+  Build information for the Settings screen: the commit the app was built from, whether the working tree had
+  uncommitted changes, the branch (or tag), the build time, the configuration and, on GitHub Actions, the workflow run.
+
+  Imported by the app projects (AmiiTag.Maui, AmiiTag.WebAssembly). It writes obj/.../AmiiTagBuildInfo.g.cs with an
+  internal AmiiTagBuild.Info (an AmiiTag.Core.Data.BuildInfo) as constants rather than assembly attributes, so trimming
+  can't drop it. Without git (or outside a repository) the commit, branch and changes are left unknown.
+
+  The build time changes every build, so the app project compiles again each time (only that project, not the
+  libraries).
+-->
+<Project>
+  <!--
+    Hooked at the start of the build, not just before compiling: the Windows (WinUI) XAML compiler compiles the
+    project's code early (XamlPreCompile), and IntelliSense's design-time builds need the file too.
+  -->
+  <Target Name="AmiiTagGenerateBuildInfo" BeforeTargets="PrepareForBuild;XamlPreCompile;BeforeCompile;CoreCompile" Condition="'$(Language)' == 'C#'">
+    <PropertyGroup>
+      <_AmiiTagRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</_AmiiTagRepoRoot>
+      <_AmiiTagBuildInfoFile>$(IntermediateOutputPath)AmiiTagBuildInfo.g.cs</_AmiiTagBuildInfoFile>
+    </PropertyGroup>
+
+    <Exec Command="git rev-parse HEAD" WorkingDirectory="$(_AmiiTagRepoRoot)" ConsoleToMSBuild="true" EchoOff="true"
+          IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_AmiiTagCommit" />
+      <Output TaskParameter="ExitCode" PropertyName="_AmiiTagCommitExit" />
+    </Exec>
+
+    <PropertyGroup>
+      <!-- git isn't installed, or this isn't a repository: the output is an error message, not a commit. -->
+      <_AmiiTagCommit Condition="'$(_AmiiTagCommitExit)' != '0'"></_AmiiTagCommit>
+      <_AmiiTagCommit>$(_AmiiTagCommit.Trim())</_AmiiTagCommit>
+      <_AmiiTagCommit Condition="'$(_AmiiTagCommit.Length)' != '40'"></_AmiiTagCommit>
+    </PropertyGroup>
+
+    <!-- Anything git status lists (changed, staged or untracked files that aren't ignored) makes the build dirty. -->
+    <Exec Command="git status --porcelain" Condition="'$(_AmiiTagCommit)' != ''" WorkingDirectory="$(_AmiiTagRepoRoot)"
+          ConsoleToMSBuild="true" EchoOff="true" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true"
+          StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" ItemName="_AmiiTagChanges" />
+      <Output TaskParameter="ExitCode" PropertyName="_AmiiTagStatusExit" />
+    </Exec>
+
+    <Exec Command="git rev-parse --abbrev-ref HEAD" Condition="'$(_AmiiTagCommit)' != '' and '$(GITHUB_ACTIONS)' != 'true'"
+          WorkingDirectory="$(_AmiiTagRepoRoot)" ConsoleToMSBuild="true" EchoOff="true" IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_AmiiTagBranch" />
+    </Exec>
+
+    <PropertyGroup>
+      <!-- GitHub Actions checks out a detached commit: its ref name is the branch or tag ("master", "v1.2.0"). -->
+      <_AmiiTagBranch Condition="'$(GITHUB_ACTIONS)' == 'true'">$(GITHUB_REF_NAME)</_AmiiTagBranch>
+      <_AmiiTagBranch>$(_AmiiTagBranch.Trim())</_AmiiTagBranch>
+      <_AmiiTagBranch Condition="'$(_AmiiTagBranch)' == 'HEAD'"></_AmiiTagBranch>
+
+      <_AmiiTagDirty>null</_AmiiTagDirty>
+      <_AmiiTagDirty Condition="'$(_AmiiTagStatusExit)' == '0'">false</_AmiiTagDirty>
+      <_AmiiTagDirty Condition="'$(_AmiiTagStatusExit)' == '0' and '@(_AmiiTagChanges)' != ''">true</_AmiiTagDirty>
+
+      <_AmiiTagVersion>$(InformationalVersion)</_AmiiTagVersion>
+      <_AmiiTagVersion Condition="'$(_AmiiTagVersion)' == ''">$(ApplicationDisplayVersion)</_AmiiTagVersion>
+      <_AmiiTagVersion Condition="'$(_AmiiTagVersion)' == ''">$(Version)</_AmiiTagVersion>
+
+      <_AmiiTagRepository>https://github.com/DanTheMan827/AmiiTag</_AmiiTagRepository>
+      <_AmiiTagRepository Condition="'$(GITHUB_SERVER_URL)' != '' and '$(GITHUB_REPOSITORY)' != ''">$(GITHUB_SERVER_URL)/$(GITHUB_REPOSITORY)</_AmiiTagRepository>
+      <_AmiiTagRun Condition="'$(GITHUB_ACTIONS)' == 'true'">$(GITHUB_WORKFLOW) #$(GITHUB_RUN_NUMBER)</_AmiiTagRun>
+      <_AmiiTagRunUrl Condition="'$(GITHUB_ACTIONS)' == 'true'">$(_AmiiTagRepository)/actions/runs/$(GITHUB_RUN_ID)</_AmiiTagRunUrl>
+
+      <_AmiiTagBuildTime>$([System.DateTime]::UtcNow.ToString('o'))</_AmiiTagBuildTime>
+    </PropertyGroup>
+
+    <!-- C# verbatim string literals, or null. -->
+    <PropertyGroup>
+      <_AmiiTagVersionLiteral>null</_AmiiTagVersionLiteral>
+      <_AmiiTagVersionLiteral Condition="'$(_AmiiTagVersion)' != ''">@"$(_AmiiTagVersion.Replace('"', '""'))"</_AmiiTagVersionLiteral>
+      <_AmiiTagBuildNumberLiteral>null</_AmiiTagBuildNumberLiteral>
+      <_AmiiTagBuildNumberLiteral Condition="'$(ApplicationVersion)' != ''">@"$(ApplicationVersion.Replace('"', '""'))"</_AmiiTagBuildNumberLiteral>
+      <_AmiiTagConfigurationLiteral>@"$(Configuration)"</_AmiiTagConfigurationLiteral>
+      <_AmiiTagCommitLiteral>null</_AmiiTagCommitLiteral>
+      <_AmiiTagCommitLiteral Condition="'$(_AmiiTagCommit)' != ''">@"$(_AmiiTagCommit)"</_AmiiTagCommitLiteral>
+      <_AmiiTagBranchLiteral>null</_AmiiTagBranchLiteral>
+      <_AmiiTagBranchLiteral Condition="'$(_AmiiTagBranch)' != ''">@"$(_AmiiTagBranch.Replace('"', '""'))"</_AmiiTagBranchLiteral>
+      <_AmiiTagRunLiteral>null</_AmiiTagRunLiteral>
+      <_AmiiTagRunLiteral Condition="'$(_AmiiTagRun)' != ''">@"$(_AmiiTagRun.Replace('"', '""'))"</_AmiiTagRunLiteral>
+      <_AmiiTagRunUrlLiteral>null</_AmiiTagRunUrlLiteral>
+      <_AmiiTagRunUrlLiteral Condition="'$(_AmiiTagRunUrl)' != ''">@"$(_AmiiTagRunUrl)"</_AmiiTagRunUrlLiteral>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <_AmiiTagBuildInfoLines Include="// &lt;auto-generated/&gt; by build/AmiiTag.BuildInfo.targets" />
+      <_AmiiTagBuildInfoLines Include="namespace AmiiTag.Generated%3B" />
+      <_AmiiTagBuildInfoLines Include="internal static class AmiiTagBuild" />
+      <_AmiiTagBuildInfoLines Include="{" />
+      <_AmiiTagBuildInfoLines Include="    public static global::AmiiTag.Core.Data.BuildInfo Info { get%3B } = new(" />
+      <_AmiiTagBuildInfoLines Include="        Version: $(_AmiiTagVersionLiteral)," />
+      <_AmiiTagBuildInfoLines Include="        BuildNumber: $(_AmiiTagBuildNumberLiteral)," />
+      <_AmiiTagBuildInfoLines Include="        Configuration: $(_AmiiTagConfigurationLiteral)," />
+      <_AmiiTagBuildInfoLines Include="        Commit: $(_AmiiTagCommitLiteral)," />
+      <_AmiiTagBuildInfoLines Include="        Dirty: $(_AmiiTagDirty)," />
+      <_AmiiTagBuildInfoLines Include="        Branch: $(_AmiiTagBranchLiteral)," />
+      <_AmiiTagBuildInfoLines Include="        BuildTime: global::System.DateTimeOffset.Parse(@&quot;$(_AmiiTagBuildTime)&quot;, global::System.Globalization.CultureInfo.InvariantCulture, global::System.Globalization.DateTimeStyles.RoundtripKind)," />
+      <_AmiiTagBuildInfoLines Include="        Repository: @&quot;$(_AmiiTagRepository)&quot;," />
+      <_AmiiTagBuildInfoLines Include="        CiRun: $(_AmiiTagRunLiteral)," />
+      <_AmiiTagBuildInfoLines Include="        CiRunUrl: $(_AmiiTagRunUrlLiteral))%3B" />
+      <_AmiiTagBuildInfoLines Include="}" />
+    </ItemGroup>
+
+    <WriteLinesToFile File="$(_AmiiTagBuildInfoFile)" Lines="@(_AmiiTagBuildInfoLines)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+
+    <ItemGroup>
+      <Compile Remove="$(_AmiiTagBuildInfoFile)" />
+      <Compile Include="$(_AmiiTagBuildInfoFile)" />
+      <FileWrites Include="$(_AmiiTagBuildInfoFile)" />
+    </ItemGroup>
+  </Target>
+</Project>

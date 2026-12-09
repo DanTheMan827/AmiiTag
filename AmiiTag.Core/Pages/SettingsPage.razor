@@ -123,13 +123,58 @@
     }
 
     <h2 class="section-title">About</h2>
+    @{ var build = Environment.Build; }
+    <dl class="info-list build-info">
+        <div class="info-row"><dt>Version</dt><dd>@(build.DisplayVersion ?? Environment.AppVersion ?? "Unknown")@(build.BuildNumber is { } number ? $" (build {number})" : null)</dd></div>
+        <div class="info-row">
+            <dt>Commit</dt>
+            <dd>
+                @if (build.CommitUrl is { } commitUrl)
+                {
+                    <button type="button" class="link-button mono" title="@build.Commit" @onclick="() => Navigator.OpenExternalAsync(commitUrl)">@build.ShortCommit</button>
+                }
+                else
+                {
+                    <span>Unknown</span>
+                }
+                @if (build.Dirty == true)
+                {
+                    <span class="build-dirty">with uncommitted changes</span>
+                }
+            </dd>
+        </div>
+        @if (build.Branch != null)
+        {
+            <div class="info-row"><dt>Branch or tag</dt><dd class="mono">@build.Branch</dd></div>
+        }
+        <div class="info-row"><dt>Built</dt><dd>@(build.BuildTime is { } time ? time.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "Unknown")</dd></div>
+        @if (build.Configuration != null)
+        {
+            <div class="info-row"><dt>Configuration</dt><dd>@build.Configuration</dd></div>
+        }
+        @if (build.CiRun != null)
+        {
+            <div class="info-row">
+                <dt>Built by</dt>
+                <dd>
+                    @if (build.CiRunUrl is { } runUrl)
+                    {
+                        <button type="button" class="link-button" @onclick="() => Navigator.OpenExternalAsync(runUrl)">@build.CiRun</button>
+                    }
+                    else
+                    {
+                        <span>@build.CiRun</span>
+                    }
+                </dd>
+            </div>
+        }
+        <div class="info-row"><dt>Platform</dt><dd>@Environment.Platform</dd></div>
+    </dl>
     <div class="card">
         <div class="button-row">
             <button type="button" class="pill-button" @onclick="OpenLicenses">Licenses</button>
         </div>
     </div>
-
-    <p class="footnote">Running on @Environment.Platform.</p>
 </AppPage>
 
 @code {

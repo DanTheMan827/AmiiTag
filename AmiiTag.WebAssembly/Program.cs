@@ -30,6 +30,7 @@ builder.Services.AddSingleton<IAppPaths>(sp => new AppPaths() { BaseAddress = bu
 builder.Services.AddSingleton(sp => new AppEnvironment()
 {
     Platform = AppEnvironment.PlatformType.WebAssembly,
+    Build = AmiiTag.Generated.AmiiTagBuild.Info,
     IsIosBrowser = InvokeCheck(sp, "amiitag.isIosDevice"),
     IsMobileSafari = InvokeCheck(sp, "amiitag.isMobileSafari"),
     IsIosStandalone = InvokeCheck(sp, "amiitag.isIosStandalone"),
