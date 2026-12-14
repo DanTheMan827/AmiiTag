@@ -1222,6 +1222,75 @@ h1:focus {
     font-size: 15px;
 }
 
+.lockon-editor {
+    margin: 10px 0 18px;
+}
+
+.lockon-field {
+    margin-top: 14px;
+}
+
+.lockon-field-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.lockon-field-head label {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.lockon-range {
+    margin-left: 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-secondary);
+}
+
+.lockon-badge {
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: var(--warning-tint);
+}
+
+.lockon-field-actions {
+    display: flex;
+    gap: 12px;
+}
+
+.lockon-field-actions .link-button {
+    padding: 0;
+    font-size: 13px;
+}
+
+.lockon-editor .dialog-input {
+    margin-top: 6px;
+}
+
+.dialog-input.invalid {
+    box-shadow: inset 0 0 0 1px var(--destructive);
+}
+
+.lockon-summary {
+    margin-top: 16px;
+    border-radius: var(--radius);
+    background: var(--card-bg);
+    box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--card-border);
+    overflow: hidden;
+}
+
+.lockon-summary .info-row dd {
+    overflow-wrap: anywhere;
+}
+
 .dialog-progress {
     width: 100%;
     margin-top: 14px;

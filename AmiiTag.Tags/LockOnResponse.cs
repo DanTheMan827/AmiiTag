@@ -136,4 +136,22 @@ public static class LockOnResponse
 
         return crc;
     }
+
+    /// <summary>
+    /// Recomputes the CRC of a full 64 byte response over its body (0x00-0x3D) and writes it big endian to 0x3E-0x3F,
+    /// so an edited body stays valid. Unlike <see cref="Normalize"/>, which leaves a 64 byte response untouched.
+    /// </summary>
+    public static byte[] Reseal(ReadOnlySpan<byte> response)
+    {
+        if (response.Length != Length)
+        {
+            throw new TagException($"A lock-on response is {Length} bytes (got {response.Length}).");
+        }
+
+        var sealed64 = response.ToArray();
+        var crc = Crc16Mcrf4xx(sealed64.AsSpan(0, BodyLength));
+        sealed64[BodyLength] = (byte)(crc >> 8);
+        sealed64[BodyLength + 1] = (byte)crc;
+        return sealed64;
+    }
 }

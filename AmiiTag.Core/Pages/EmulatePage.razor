@@ -86,6 +86,11 @@
                 </div>
             </div>
 
+            @if (session.Tag is NtagI2cPlusSimulator { SramMirrored: true } v3)
+            {
+                <LockOnEditor Simulator="v3" OnChanged="OnLockOnChanged" />
+            }
+
             <div class="log-header">
                 <h2 class="section-title">Traffic <span class="list-row-subtitle">R&gt; reader, &lt;T answer</span></h2>
                 <div class="segmented" role="tablist" aria-label="Log view">
@@ -116,6 +121,22 @@
 
 @code {
     private const int ShownLines = 400;
+
+    private byte[]? _lastLockOn;
+
+    /// <summary>
+    /// Notes each distinct lock-on the editor serves in the traffic log, to line up with how the game reacts.
+    /// </summary>
+    private void OnLockOnChanged(byte[] response)
+    {
+        if (Session is not { } session || (_lastLockOn is { } last && last.AsSpan().SequenceEqual(response)))
+        {
+            return;
+        }
+
+        _lastLockOn = response;
+        session.Log.Add(EmulationLogKind.Info, $"Lock-on set: {Convert.ToHexString(response)}");
+    }
 
     private EmulationSession? _subscribed;
     private IReadOnlyList<EmulationLogEntry> _lines = [];

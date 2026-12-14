@@ -1,0 +1,215 @@
+@using AmiiTag.Simulation
+@implements IDisposable
+
+@* Live editor for the emulated v3 figure's lock-on response. Each change reseals the CRC and updates the SRAM the
+   simulator serves, so the next reader scan gets the new data. For probing how a game reacts to altered lock-on fields. *@
+<div class="lockon-editor">
+    <div class="log-header">
+        <h2 class="section-title">Lock-on data</h2>
+        @if (_fuzzer.IsModified)
+        {
+            <button type="button" class="link-button" @onclick="ResetAll">Reset all</button>
+        }
+    </div>
+    <p class="footnote">
+        Editing a field reseals the CRC and serves it on the next scan. Fields marked “authenticated” are checked by the
+        game, so changing them most likely makes the figure invalid.
+    </p>
+
+    @foreach (var field in LockOnFuzzer.Fields)
+    {
+        var state = _fields[field];
+        <div class="lockon-field">
+            <div class="lockon-field-head">
+                <label for="@state.InputId">
+                    @field.Name
+                    <span class="lockon-range">@FormatRange(field)</span>
+                    @if (field.Authenticated)
+                    {
+                        <span class="lockon-badge" title="The game is believed to authenticate this part.">authenticated</span>
+                    }
+                </label>
+                <div class="lockon-field-actions">
+                    @if (!field.Ascii)
+                    {
+                        @if (field.Length <= 8)
+                        {
+                            <button type="button" class="link-button" title="Treat as a number and subtract 1" @onclick="() => Nudge(field, -1)">−1</button>
+                            <button type="button" class="link-button" title="Treat as a number and add 1" @onclick="() => Nudge(field, 1)">+1</button>
+                        }
+                        <button type="button" class="link-button" @onclick="() => Randomize(field)">Random</button>
+                    }
+                    <button type="button" class="link-button" @onclick="() => ResetField(field)">Reset</button>
+                </div>
+            </div>
+            <input id="@state.InputId" class="dialog-input monospace @(state.Error ? "invalid" : null)"
+                   spellcheck="false" autocomplete="off" value="@state.Text"
+                   @oninput="e => OnInput(field, e.Value as string ?? string.Empty)" />
+            @if (state.Error)
+            {
+                <p class="field-hint error">@state.Message</p>
+            }
+        </div>
+    }
+
+    <div class="lockon-summary">
+        <div class="info-row"><dt>Full response</dt><dd class="mono">@_hex</dd></div>
+        <div class="info-row"><dt>CRC</dt><dd class="mono">@_crc</dd></div>
+    </div>
+</div>
+
+@code {
+    /// <summary>The emulated v3 tag whose served SRAM is edited.</summary>
+    [Parameter, EditorRequired] public NtagI2cPlusSimulator Simulator { get; set; } = null!;
+
+    /// <summary>Raised with the resealed response whenever it changes (for the page to log).</summary>
+    [Parameter] public EventCallback<byte[]> OnChanged { get; set; }
+
+    private sealed class FieldState
+    {
+        public string InputId { get; } = $"lockon-{Guid.NewGuid():N}";
+        public string Text { get; set; } = "";
+        public bool Error { get; set; }
+        public string? Message { get; set; }
+    }
+
+    private LockOnFuzzer _fuzzer = null!;
+    private readonly Dictionary<LockOnField, FieldState> _fields = new();
+    private string _hex = "";
+    private string _crc = "";
+    private NtagI2cPlusSimulator? _bound;
+
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(_bound, Simulator))
+        {
+            _bound = Simulator;
+            _fuzzer = new LockOnFuzzer(Simulator.Sram);
+            foreach (var field in LockOnFuzzer.Fields)
+            {
+                _fields[field] = new FieldState();
+            }
+
+            RefreshAllInputs();
+            RefreshSummary();
+        }
+    }
+
+    private void OnInput(LockOnField field, string text)
+    {
+        var state = _fields[field];
+        state.Text = text;
+        try
+        {
+            if (field.Ascii)
+            {
+                _fuzzer.SetAscii(field, text);
+            }
+            else
+            {
+                _fuzzer.Set(field, ParseHex(text));
+            }
+
+            state.Error = false;
+            state.Message = null;
+            Apply();
+        }
+        catch (Exception ex) when (ex is TagException or FormatException)
+        {
+            state.Error = true;
+            state.Message = ex.Message;
+        }
+    }
+
+    private void Nudge(LockOnField field, long delta)
+    {
+        _fuzzer.Add(field, delta);
+        RefreshInput(field);
+        Apply();
+    }
+
+    private void Randomize(LockOnField field)
+    {
+        _fuzzer.Randomize(field);
+        RefreshInput(field);
+        Apply();
+    }
+
+    private void ResetField(LockOnField field)
+    {
+        _fuzzer.Reset(field);
+        RefreshInput(field);
+        Apply();
+    }
+
+    private void ResetAll()
+    {
+        _fuzzer.ResetAll();
+        RefreshAllInputs();
+        Apply();
+    }
+
+    /// <summary>
+    /// Writes the resealed response to the live simulator (a fresh array, so a concurrent read is never torn).
+    /// </summary>
+    private void Apply()
+    {
+        var response = _fuzzer.Build();
+        Simulator.Sram = response;
+        RefreshSummary();
+        _ = OnChanged.InvokeAsync(response);
+    }
+
+    private void RefreshInput(LockOnField field)
+    {
+        var state = _fields[field];
+        var bytes = _fuzzer.Get(field);
+        state.Text = field.Ascii ? AsciiText(bytes) : Convert.ToHexString(bytes);
+        state.Error = false;
+        state.Message = null;
+    }
+
+    private void RefreshAllInputs()
+    {
+        foreach (var field in LockOnFuzzer.Fields)
+        {
+            RefreshInput(field);
+        }
+    }
+
+    private void RefreshSummary()
+    {
+        var response = _fuzzer.Build();
+        _hex = Convert.ToHexString(response);
+        _crc = Convert.ToHexString(response, LockOnResponse.BodyLength, 2);
+    }
+
+    private static string FormatRange(LockOnField field) =>
+        field.Length == 1 ? $"0x{field.Offset:X2}" : $"0x{field.Offset:X2}–0x{field.Offset + field.Length - 1:X2}";
+
+    private static byte[] ParseHex(string text)
+    {
+        var cleaned = new string(text.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        if (cleaned.Length % 2 != 0)
+        {
+            throw new FormatException("Needs an even number of hex digits.");
+        }
+
+        return Convert.FromHexString(cleaned);
+    }
+
+    private static string AsciiText(ReadOnlySpan<byte> bytes)
+    {
+        var chars = new char[bytes.Length];
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            chars[i] = bytes[i] is >= 0x20 and < 0x7F ? (char)bytes[i] : '.';
+        }
+
+        return new string(chars);
+    }
+
+    public void Dispose()
+    {
+    }
+}
