@@ -70,6 +70,6 @@ jobs:
         with:
           name: AmiiTag-${{ matrix.platform }}-${{ matrix.configuration }}
           path: |
-            artifacts/mac/AmiiTag-mac-${{ matrix.configuration }}-unsigned.zip
+            artifacts/mac/AmiiTag-mac-${{ matrix.configuration }}.zip
             artifacts/ios/AmiiTag-ios-${{ matrix.configuration }}-unsigned.ipa
           if-no-files-found: error
