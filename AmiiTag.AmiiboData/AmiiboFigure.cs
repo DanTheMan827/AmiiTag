@@ -1,4 +1,6 @@
-﻿namespace AmiiTag.AmiiboData
+﻿using System.Text.RegularExpressions;
+
+namespace AmiiTag.AmiiboData
 {
     /// <summary>
     /// Represents an amiibo figure.
@@ -26,6 +28,21 @@
         /// The name of the amiibo figure.
         /// </summary>
         public string Name { get; internal set; }
+
+        /// <summary>
+        /// <see cref="Name"/> for showing the figure itself, without the trailing lock-on companion that v3
+        /// (Kirby Air Riders) names carry: "Sword Kirby (& Dragoon)" becomes "Sword Kirby". Use this wherever the
+        /// figure's name is shown; <see cref="Name"/> keeps the full text for search and file names.
+        /// </summary>
+        public string DisplayName => StripLockOnSuffix(Name);
+
+        private static readonly Regex LockOnSuffix = new(@"\s*\(&[^)]*\)\s*$", RegexOptions.Compiled);
+
+        /// <summary>
+        /// Removes a trailing lock-on companion (" (& Dragoon)") from a figure name; other names are returned unchanged.
+        /// </summary>
+        public static string StripLockOnSuffix(string? name) =>
+            string.IsNullOrEmpty(name) ? name ?? string.Empty : LockOnSuffix.Replace(name, string.Empty);
 
         /// <summary>
         /// The game series of the amiibo figure.

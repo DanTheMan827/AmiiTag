@@ -38,7 +38,7 @@
                         <button type="button" class="list-row with-image" @onclick="() => OpenFigure(figure)">
                             <FigureImage Figure="figure" Class="list-row-image" />
                             <span class="list-row-title">
-                                @figure.Name
+                                @figure.DisplayName
                                 <span class="list-row-subtitle">@figure.Series</span>
                             </span>
                         </button>
@@ -88,7 +88,7 @@
 
     private Task OpenSeries(string id, string name) => Navigator.NavigateAsync(AppRoutes.Series(id, name));
 
-    private Task OpenFigure(AmiiboFigure figure) => Navigator.NavigateAsync(AppRoutes.Figure(figure.Id.Id, figure.Name));
+    private Task OpenFigure(AmiiboFigure figure) => Navigator.NavigateAsync(AppRoutes.Figure(figure.Id.Id, figure.DisplayName));
 
     public void Dispose() => DatabaseContainer.DataChanged -= OnDataChanged;
 }

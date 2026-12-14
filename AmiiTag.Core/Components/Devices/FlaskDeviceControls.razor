@@ -196,7 +196,7 @@
             return TypeNames.TryGetValue(tag.TagType, out var type) ? type : tag.TagType;
         }
 
-        return figure?.Name ?? (tag.AmiiboTail == null ? "Other NFC tag" : "Unknown amiibo");
+        return figure?.DisplayName ?? (tag.AmiiboTail == null ? "Other NFC tag" : "Unknown amiibo");
     }
 
     private IReadOnlyList<ContextMenuItem> TagItems(StoredTag tag)

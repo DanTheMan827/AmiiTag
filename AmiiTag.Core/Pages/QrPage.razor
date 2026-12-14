@@ -34,7 +34,7 @@
         }
 
         _name = Lookup.GetDisplayName(dump);
-        _title = $"{_name} QR Code";
+        _title = $"{AmiiboFigure.StripLockOnSuffix(_name)} QR Code";
         _dataUrl = QrCodes.ToPngDataUrl(dump.ToQrText());
     }
 

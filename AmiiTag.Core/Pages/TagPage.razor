@@ -396,14 +396,14 @@
 
         if (_dump != null)
         {
-            _title = Lookup.GetDisplayName(_dump);
+            _title = AmiiboFigure.StripLockOnSuffix(Lookup.GetDisplayName(_dump));
             _nickname = _dump.GetNickname(Keys.DecryptionKeys);
             _series = Lookup.GetSeriesName(_dump);
             _type = Lookup.GetTypeName(_dump);
         }
         else if (_figure != null)
         {
-            _title = _figure.Name;
+            _title = _figure.DisplayName;
             _series = _figure.Series;
             _type = _figure.FigureType;
         }
@@ -411,7 +411,7 @@
         if (_nickname == _title)
         {
             // The title already shows the nickname; also show the figure name for context.
-            _nickname = _figure != null ? $"{_nickname} ({_figure.Name})" : _nickname;
+            _nickname = _figure != null ? $"{_nickname} ({_figure.DisplayName})" : _nickname;
         }
     }
 

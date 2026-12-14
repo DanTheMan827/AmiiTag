@@ -31,7 +31,7 @@
                     <button type="button" class="list-row with-image" @onclick="() => OpenFigure(entry.Figure)">
                         <FigureImage Figure="entry.Figure" Class="list-row-image" />
                         <span class="list-row-title">
-                            @entry.Figure.Name
+                            @entry.Figure.DisplayName
                             <span class="list-row-subtitle">@entry.Figure.Series</span>
                             @foreach (var usage in entry.Usage)
                             {
@@ -94,7 +94,7 @@
         StateHasChanged();
     });
 
-    private Task OpenFigure(AmiiboFigure figure) => Navigator.NavigateAsync(AppRoutes.Figure(figure.Id.Id, figure.Name));
+    private Task OpenFigure(AmiiboFigure figure) => Navigator.NavigateAsync(AppRoutes.Figure(figure.Id.Id, figure.DisplayName));
 
     public void Dispose() => DatabaseContainer.DataChanged -= OnDataChanged;
 }

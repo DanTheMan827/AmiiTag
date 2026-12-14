@@ -3,7 +3,7 @@
 @if (_url != null && !_failed)
 {
     @* A missing image (e.g. not on the server yet) falls back to the placeholder. *@
-    <img src="@_url" alt="@Figure?.Name" class="@Class" loading="lazy" @onerror="() => _failed = true" />
+    <img src="@_url" alt="@Figure?.DisplayName" class="@Class" loading="lazy" @onerror="() => _failed = true" />
 }
 else
 {

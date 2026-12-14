@@ -125,7 +125,7 @@
         ? "16 hexadecimal digits, or empty for none"
         : null;
 
-    private string? FigureName => AmiiboIdText is { Length: 16 } id && Lookup.GetFigure(id) is { } figure ? figure.Name : null;
+    private string? FigureName => AmiiboIdText is { Length: 16 } id && Lookup.GetFigure(id) is { } figure ? figure.DisplayName : null;
 
     private PixlFileMeta NewMeta => Entry.Meta with
     {

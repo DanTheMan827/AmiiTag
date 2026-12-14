@@ -144,7 +144,7 @@
                         <span class="list-row-title">
                             @entry.Name
                             <span class="list-row-subtitle">
-                                @(figure?.Name ?? "Figure unknown") · @entry.Added.LocalDateTime.ToString("MMM d, yyyy", System.Globalization.CultureInfo.CurrentCulture)@(inUse ? " · In this tag" : "")
+                                @(figure?.DisplayName ?? "Figure unknown") · @entry.Added.LocalDateTime.ToString("MMM d, yyyy", System.Globalization.CultureInfo.CurrentCulture)@(inUse ? " · In this tag" : "")
                             </span>
                             @if (check != LockOnCheck.Valid)
                             {
