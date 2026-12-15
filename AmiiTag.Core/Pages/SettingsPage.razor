@@ -125,10 +125,14 @@
     <h2 class="section-title">About</h2>
     @{ var build = Environment.Build; }
     <div class="info-list build-info">
-        <dl class="info-row">
-            <dt>Version</dt>
-            <dd>@(build.DisplayVersion ?? Environment.AppVersion ?? "Unknown")@(build.BuildNumber is { } number ? $" ({number})" : null)</dd>
-        </dl>
+        @* The web build has no real version (defaults to 1.0.0), so only the apps show it. *@
+        @if (Environment.Platform != AppEnvironment.PlatformType.WebAssembly)
+        {
+            <dl class="info-row">
+                <dt>Version</dt>
+                <dd>@(build.DisplayVersion ?? Environment.AppVersion ?? "Unknown")@(build.BuildNumber is { } number ? $" ({number})" : null)</dd>
+            </dl>
+        }
         <dl class="info-row">
             <dt>Commit</dt>
             <dd>
